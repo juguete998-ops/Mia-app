@@ -11,36 +11,72 @@ def clave_natural(nombre):
 
 
 def listar_carpetas_mangas():
+    if not os.path.exists(RUTA_MANGAS):
+        return [], f"No existe la ruta: {RUTA_MANGAS}"
     if not os.path.isdir(RUTA_MANGAS):
-        return []
+        return [], f"La ruta no es carpeta: {RUTA_MANGAS}"
+
+    try:
+        items = os.listdir(RUTA_MANGAS)
+    except PermissionError as e:
+        return [], f"Sin permiso para leer Mangas: {e}"
+    except OSError as e:
+        return [], f"Error al leer Mangas: {e}"
+
     carpetas = []
-    for item in os.listdir(RUTA_MANGAS):
+    for item in items:
         ruta = os.path.join(RUTA_MANGAS, item)
-        if os.path.isdir(ruta):
-            carpetas.append(item)
+        try:
+            if os.path.isdir(ruta):
+                carpetas.append(item)
+        except OSError:
+            continue
+
     carpetas.sort(key=clave_natural)
-    return carpetas
+    return carpetas, None
 
 
 def listar_imagenes_en_carpeta(ruta_carpeta):
     if not os.path.isdir(ruta_carpeta):
-        return []
+        return [], "La carpeta elegida no existe o no es accesible."
 
     archivos_directos = []
-    for item in os.listdir(ruta_carpeta):
+    try:
+        items = os.listdir(ruta_carpeta)
+    except PermissionError as e:
+        return [], f"Permiso denegado al abrir la carpeta ({e})"
+    except OSError as e:
+        return [], f"Error leyendo carpeta ({e})"
+
+    for item in items:
         ruta = os.path.join(ruta_carpeta, item)
-        if os.path.isfile(ruta) and item.lower().endswith(EXTENSIONES_IMG):
-            archivos_directos.append(ruta)
+        try:
+            if os.path.isfile(ruta) and item.lower().endswith(EXTENSIONES_IMG):
+                archivos_directos.append(ruta)
+        except OSError:
+            continue
 
     if archivos_directos:
         archivos_directos.sort(key=lambda r: clave_natural(os.path.basename(r)))
-        return archivos_directos
+        return archivos_directos, None
 
     archivos_subcarpetas = []
-    for raiz, _dirs, archivos in os.walk(ruta_carpeta):
-        for nombre in archivos:
-            if nombre.lower().endswith(EXTENSIONES_IMG):
-                archivos_subcarpetas.append(os.path.join(raiz, nombre))
+    error_walk = None
+
+    def _on_walk_error(err):
+        nonlocal error_walk
+        if error_walk is None:
+            error_walk = str(err)
+
+    try:
+        for raiz, _dirs, archivos in os.walk(ruta_carpeta, onerror=_on_walk_error):
+            for nombre in archivos:
+                if nombre.lower().endswith(EXTENSIONES_IMG):
+                    archivos_subcarpetas.append(os.path.join(raiz, nombre))
+    except PermissionError as e:
+        return [], f"Permiso denegado en subcarpetas ({e})"
+    except OSError as e:
+        return [], f"Error recorriendo subcarpetas ({e})"
 
     archivos_subcarpetas.sort(
         key=lambda r: (
@@ -48,7 +84,11 @@ def listar_imagenes_en_carpeta(ruta_carpeta):
             clave_natural(os.path.basename(r)),
         )
     )
-    return archivos_subcarpetas
+
+    if not archivos_subcarpetas and error_walk:
+        return [], f"0 imágenes • Aviso: {error_walk}"
+
+    return archivos_subcarpetas, None
 
 
 def main(page: ft.Page):
@@ -56,7 +96,12 @@ def main(page: ft.Page):
     page.bgcolor = ft.Colors.BLACK
     page.padding = 0
 
-    lbl_estado = ft.Text("Elige una carpeta de Mangas", color=ft.Colors.WHITE, size=14)
+    lbl_estado = ft.Text(
+        "Elige una carpeta de Mangas",
+        color=ft.Colors.WHITE,
+        size=13,
+        selectable=True,
+    )
     lista_imagenes = ft.Column(
         scroll=ft.ScrollMode.AUTO,
         expand=True,
@@ -66,8 +111,13 @@ def main(page: ft.Page):
 
     def cargar_carpeta(nombre_carpeta):
         ruta_carpeta = os.path.join(RUTA_MANGAS, nombre_carpeta)
-        imgs = listar_imagenes_en_carpeta(ruta_carpeta)
+        imgs, err = listar_imagenes_en_carpeta(ruta_carpeta)
         lista_imagenes.controls.clear()
+
+        if err:
+            lbl_estado.value = f"{nombre_carpeta}: {err}"
+            page.update()
+            return
 
         if not imgs:
             lbl_estado.value = f"{nombre_carpeta}: 0 imágenes"
@@ -85,8 +135,10 @@ def main(page: ft.Page):
         lbl_estado.value = f"{nombre_carpeta}: {len(imgs)} imágenes"
         page.update()
 
-    carpetas = listar_carpetas_mangas()
-    if not carpetas:
+    carpetas, err_base = listar_carpetas_mangas()
+    if err_base:
+        lbl_estado.value = err_base
+    elif not carpetas:
         lbl_estado.value = f"No se encontraron carpetas en {RUTA_MANGAS}"
     else:
         for nombre in carpetas:
