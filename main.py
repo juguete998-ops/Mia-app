@@ -66,7 +66,6 @@ PAUSAS_SIN_AUDIO = ["2.0s", "3.0s", "4.0s", "5.0s", "7.0s", "10.0s"]
 ESPERAS_POST_AUDIO = ["0.0s", "1.0s", "1.5s", "2.0s", "3.0s", "4.0s", "5.0s"]
 REPETICIONES_LARGA = ["1x", "2x", "3x"]
 
-# Escala progresiva real (cada nivel ~1.5x–1.6x más rápido que el anterior)
 VEL_COMIC_PX_SEG = {
     "Aún más lento": 24.0,
     "Muy lento": 42.0,
@@ -199,7 +198,6 @@ def leer_texto_seguro(ruta):
 
 
 def formatear_guion_con_espacios(texto):
-    """Limpia espacios invisibles y asegura una línea en blanco antes de cada 'Imagen N'."""
     limpio = (texto or "").replace("\xa0", " ").replace("\r\n", "\n").replace("\r", "\n")
     lineas_out = []
     primera_etiqueta_vista = False
@@ -226,7 +224,6 @@ def _limpiar_bloque_sep(buf):
 
 
 def separar_guion_en_dos_listas(texto):
-    """Separa bloques de guion conservando múltiples diálogos por misma Imagen N."""
     vinetas, bloques, vacios, previo, buf = [], [], [], [], []
     conteo_img = {}
     texto_limpio = (texto or "").replace("\xa0", " ").replace("\r\n", "\n").replace("\r", "\n")
@@ -647,7 +644,6 @@ def listar_imagenes(carpeta):
 
 
 def cargar_mapa_audios_por_nombre(carpeta_audio):
-    """Devuelve (por_stem, por_lista_num) conservando múltiples audios por imagen."""
     por_stem = {}
     por_lista_num = {}
     if not carpeta_audio or not os.path.exists(carpeta_audio):
@@ -992,11 +988,10 @@ def main(page: ft.Page):
         options=[ft.dropdown.Option(f) for f in FORMATOS_AUDIO],
         width=92,
         text_size=12,
-        on_change=lambda e: state.__setitem__("formato_audio", e.control.value or "MP3"),
     )
     txt_guion = ft.TextField(
         value="",
-        hint_text="Pega o escribe aquí tu guion con 'Imagen 1', 'Imagen 2'... Separa automáticamente bloques y genera audios.",
+        hint_text="Pega o escribe aquí tu guion con 'Imagen 1', 'Imagen 2'... Conserva ¿? ¡! y genera audios.",
         multiline=True,
         min_lines=6,
         max_lines=10,
@@ -1309,7 +1304,6 @@ def main(page: ft.Page):
             return False
 
         async def _leer_clipboard_async():
-            # 1) API moderna Flet 0.27+/0.80+: ft.Clipboard().get()
             if hasattr(ft, "Clipboard"):
                 try:
                     cb = ft.Clipboard()
@@ -1321,7 +1315,6 @@ def main(page: ft.Page):
                             return
                 except Exception:
                     pass
-            # 2) API clásica: page.get_clipboard()
             if hasattr(page, "get_clipboard"):
                 try:
                     val = page.get_clipboard()
@@ -1444,6 +1437,7 @@ def main(page: ft.Page):
 
         voz = spinner_voz.value or VOCES_DISPONIBLES[0]
         formato_sel = spinner_formato.value or state["formato_audio"] or "MP3"
+        state["formato_audio"] = formato_sel
         total = len(tareas)
         state["generando"] = True
         btn_generar.disabled = True
@@ -1496,7 +1490,6 @@ def main(page: ft.Page):
             _set_btn_text(btn_auto, "Auto: OFF")
 
     async def _deslizar_nativo_async(destino_px, velocidad_px_seg, ev):
-        """Usa UN solo scroll_to nativo continuo con curva lineal para evitar vibración."""
         inicio_px = float(state["offset_actual_px"])
         objetivo_px = _limitar_offset(destino_px)
         distancia = abs(objetivo_px - inicio_px)
@@ -1927,7 +1920,6 @@ def main(page: ft.Page):
             state["segundos_sin_audio"] = float((dd_sin.value or "3.5s").replace("s", ""))
             state["modo_estricto_nombre"] = dd_enlace.value == "Exacto"
             dlg.open = False
-            # Aplica al instante incluso si Auto o Pantalla Completa están activos
             if state["auto_modo"] and state["imagenes"]:
                 ciclo_automatico(state["indice_actual"])
             else:
