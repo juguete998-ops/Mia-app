@@ -407,6 +407,19 @@ def leer_dimensiones_rapidas(ruta_img):
                 w, h = struct.unpack(">II", cab[16:24])
                 if w > 0 and h > 0:
                     return int(w), int(h)
+            if len(cab) >= 16 and cab[:4] == b"RIFF" and cab[8:12] == b"WEBP":
+                chunk = cab[12:16]
+                if chunk == b"VP8X" and len(cab) >= 30:
+                    w = 1 + int.from_bytes(cab[24:27], "little")
+                    h = 1 + int.from_bytes(cab[27:30], "little")
+                    if w > 0 and h > 0:
+                        return int(w), int(h)
+                elif chunk == b"VP8L" and len(cab) >= 25 and cab[20] == 0x2F:
+                    bits = int.from_bytes(cab[21:25], "little")
+                    w = 1 + (bits & 0x3FFF)
+                    h = 1 + ((bits >> 14) & 0x3FFF)
+                    if w > 0 and h > 0:
+                        return int(w), int(h)
             if len(cab) >= 2 and cab[:2] == b"\xff\xd8":
                 f.seek(2)
                 while True:
@@ -1099,24 +1112,6 @@ def main(page: ft.Page):
                 safe_update()
                 return True
             return False
-
-        async def _leer_async():
-            try:
-                if hasattr(page, "get_clipboard"):
-                    val = await page.get_clipboard()
-                    if _aplicar_texto(val):
-                        return
-            except Exception:
-                pass
-            try:
-                if hasattr(txt_guion, "focus"):
-                    res_f = txt_guion.focus()
-                    if inspect.iscoroutine(res_f):
-                        await res_f
-            except Exception:
-                pass
-            lbl_gen_estado.value = "Mantén presionado el cuadro y toca Pegar."
-            safe_update()
 
         try:
             if hasattr(page, "get_clipboard"):
