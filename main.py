@@ -1,8 +1,10 @@
 import asyncio
 import inspect
 import os
+import platform
 import re
 import struct
+import subprocess
 import threading
 import time
 import flet as ft
@@ -460,6 +462,38 @@ def leer_dimensiones_rapidas(ruta_img):
     return None, None
 
 
+def verificar_acceso_almacenamiento():
+    """Comprueba si hay acceso real a las carpetas en almacenamiento interno."""
+    try:
+        if os.path.isdir(RUTA_MANGAS):
+            _ = os.listdir(RUTA_MANGAS)
+            return True
+        if os.path.isdir(MEMORIA_INTERNA):
+            _ = os.listdir(MEMORIA_INTERNA)
+            return True
+    except PermissionError:
+        return False
+    except Exception:
+        pass
+    return os.path.isdir(RUTA_MANGAS)
+
+
+def abrir_ajustes_permisos_android():
+    if platform.system().lower() == "linux" and os.path.exists("/system/bin/am"):
+        for cmd in (
+            ["am", "start", "-a", "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION", "-d", "package:com.comicstudio.app"],
+            ["am", "start", "-a", "android.settings.APPLICATION_DETAILS_SETTINGS", "-d", "package:com.comicstudio.app"],
+            ["am", "start", "-a", "android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION"],
+        ):
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+                if res.returncode == 0:
+                    return True
+            except Exception:
+                continue
+    return False
+
+
 def listar_contenido_carpeta(ruta_carpeta):
     subcarpetas, archivos_txt = [], []
     if not ruta_carpeta or not os.path.isdir(ruta_carpeta):
@@ -710,11 +744,12 @@ def main(page: ft.Page):
         except Exception:
             pass
 
-    def ui_call(fn):
+    def ui_call(fn, do_update=True):
         def _run():
             try:
                 fn()
-                safe_update()
+                if do_update:
+                    safe_update()
             except Exception:
                 pass
 
@@ -756,7 +791,23 @@ def main(page: ft.Page):
         state["alturas_imgs"] = alturas
         state["posiciones_y_top"] = posiciones
 
-    def aplicar_offset_scroll(nuevo_offset_px):
+    def detectar_indice_visible():
+        total = len(state["imagenes"])
+        if total == 0:
+            return 0
+        posiciones = state["posiciones_y_top"]
+        if not posiciones:
+            return max(0, min(total - 1, state["indice_actual"]))
+        off = float(state["offset_actual_px"]) + (alto_util_pantalla() * 0.25)
+        elegido = 0
+        for i, y_top in enumerate(posiciones):
+            if off >= y_top:
+                elegido = i
+            else:
+                break
+        return max(0, min(total - 1, elegido))
+
+    def aplicar_offset_scroll(nuevo_offset_px, actualizar_ui=True):
         total_h = sum(state["alturas_imgs"]) if state["alturas_imgs"] else 0.0
         max_off = max(0.0, total_h - alto_util_pantalla())
         off = max(0.0, min(max_off, float(nuevo_offset_px)))
@@ -767,6 +818,8 @@ def main(page: ft.Page):
                 run_coro_seguro(res)
         except Exception:
             pass
+        if actualizar_ui:
+            safe_update()
 
     def reproducir_audio_archivo(ruta_mp3):
         if not ruta_mp3 or not os.path.isfile(ruta_mp3):
@@ -959,6 +1012,39 @@ def main(page: ft.Page):
             wrap=True,
         ),
     )
+
+    def mostrar_dialogo_permisos_al_iniciar():
+        if verificar_acceso_almacenamiento():
+            return
+
+        def _abrir_ajustes(_ev):
+            abierto = abrir_ajustes_permisos_android()
+            if not abierto:
+                lbl_gen_estado.value = "Ve a Ajustes del teléfono > Aplicaciones > permisos y activa Acceso a todos los archivos."
+                safe_update()
+
+        def _reintentar(_ev):
+            dlg.open = False
+            refrescar_nombres()
+            if verificar_acceso_almacenamiento():
+                lbl_gen_estado.value = "Acceso a archivos detectado."
+            else:
+                lbl_gen_estado.value = "Activa 'Acceso a todos los archivos' en Ajustes para ver imágenes y audios."
+            safe_update()
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Acceso a todos los archivos"),
+            content=ft.Text(
+                "Para leer carpetas de imágenes, guiones y audios en tu memoria interna, activa 'Acceso a todos los archivos' para esta aplicación."
+            ),
+            actions=[
+                ft.TextButton("Abrir Ajustes", on_click=_abrir_ajustes),
+                ft.FilledButton("Ya lo activé", on_click=_reintentar),
+            ],
+        )
+        page.overlay.append(dlg)
+        dlg.open = True
+        safe_update()
 
     def refrescar_nombres(seleccionar=None):
         nombres = listar_nombres_reutilizables()
@@ -1319,8 +1405,8 @@ def main(page: ft.Page):
         restante = max(0.0, float(segundos))
         while restante > 0.0 and not ev.is_set():
             while state["pausado_manual"] and not ev.is_set():
-                time.sleep(0.1)
-            dt = min(0.08, restante)
+                time.sleep(0.08)
+            dt = min(0.06, restante)
             time.sleep(dt)
             restante -= dt
 
@@ -1328,21 +1414,21 @@ def main(page: ft.Page):
         actual = state["offset_actual_px"]
         diff = float(destino_px) - actual
         if abs(diff) < 2.0:
-            ui_call(lambda: aplicar_offset_scroll(destino_px))
+            ui_call(lambda: aplicar_offset_scroll(destino_px, actualizar_ui=False), do_update=False)
             return
-        vel = max(45.0, float(velocidad_px_seg))
-        dt = 0.05
+        vel = max(50.0, float(velocidad_px_seg))
+        dt = 0.04
         paso = vel * dt
         while not ev.is_set():
             while state["pausado_manual"] and not ev.is_set():
-                time.sleep(0.1)
+                time.sleep(0.08)
             actual = state["offset_actual_px"]
             restante_diff = float(destino_px) - actual
             if abs(restante_diff) <= paso:
-                ui_call(lambda: aplicar_offset_scroll(destino_px))
+                ui_call(lambda: aplicar_offset_scroll(destino_px, actualizar_ui=False), do_update=False)
                 break
             nuevo = actual + (paso if restante_diff > 0 else -paso)
-            ui_call(lambda val=nuevo: aplicar_offset_scroll(val))
+            ui_call(lambda val=nuevo: aplicar_offset_scroll(val, actualizar_ui=False), do_update=False)
             time.sleep(dt)
 
     def preparar_vineta_y_audio(idx, reproducir_sonido=True):
@@ -1353,7 +1439,7 @@ def main(page: ft.Page):
         state["indice_actual"] = idx
         recalcular_alturas_y_posiciones()
         top_px = state["posiciones_y_top"][idx] if idx < len(state["posiciones_y_top"]) else 0.0
-        aplicar_offset_scroll(top_px)
+        aplicar_offset_scroll(top_px, actualizar_ui=False)
 
         ruta_aud = resolver_audio_vineta(idx)
         dur_dialogo = duracion_para_vineta(ruta_aud, idx)
@@ -1392,6 +1478,9 @@ def main(page: ft.Page):
         state["auto_modo"] = True
         state["pausado_manual"] = False
 
+        recalcular_alturas_y_posiciones()
+        idx_arranque = max(0, min(len(state["imagenes"]) - 1, int(inicio_idx)))
+
         ui_call(lambda: (
             _set_btn_text(btn_auto, "Auto: ON"),
             _set_btn_text(btn_pausar, "Pausar"),
@@ -1399,7 +1488,7 @@ def main(page: ft.Page):
 
         def _runner():
             total = len(state["imagenes"])
-            for idx in range(inicio_idx, total):
+            for idx in range(idx_arranque, total):
                 if ev.is_set() or state["activo_id"] != my_id:
                     break
 
@@ -1407,7 +1496,7 @@ def main(page: ft.Page):
                     recalcular_alturas_y_posiciones()
                     top_i = state["posiciones_y_top"][i] if i < len(state["posiciones_y_top"]) else 0.0
                     state["indice_actual"] = i
-                    aplicar_offset_scroll(top_i)
+                    aplicar_offset_scroll(top_i, actualizar_ui=False)
                     r_aud = resolver_audio_vineta(i)
                     d_tot = duracion_para_vineta(r_aud, i) + (state["segundos_post_audio"] if r_aud else 0.0)
                     lbl_estado.value = f"{i + 1}/{total}"
@@ -1420,7 +1509,7 @@ def main(page: ft.Page):
                         detener_audio()
 
                 ui_call(_prep)
-                time.sleep(0.10)
+                time.sleep(0.08)
 
                 top_img = state["posiciones_y_top"][idx] if idx < len(state["posiciones_y_top"]) else 0.0
                 alto_img = state["alturas_imgs"][idx] if idx < len(state["alturas_imgs"]) else alto_util_pantalla()
@@ -1431,12 +1520,13 @@ def main(page: ft.Page):
                 dur_total = duracion_para_vineta(ruta_aud, idx) + (state["segundos_post_audio"] if ruta_aud else 0.0)
                 t_inicio = time.monotonic()
 
+                # Si la imagen supera la altura visible de pantalla, es imagen larga y prioriza sus movimientos
                 if exceso_px > 20.0:
                     esperar_con_pausa(state["segundos_quieta_arriba"], ev)
                     if ev.is_set() or state["activo_id"] != my_id:
                         break
                     pasos = (state["pasos_larga"] or ["abajo"]) * max(1, state["repeticiones_larga"])
-                    vel_larga_px = max(60.0, state["vel_comic_px"] * state["factor_larga"])
+                    vel_larga_px = max(55.0, state["vel_comic_px"] * state["factor_larga"])
                     for p in pasos:
                         if ev.is_set() or state["activo_id"] != my_id:
                             break
@@ -1463,12 +1553,11 @@ def main(page: ft.Page):
                 if idx + 1 < total:
                     sig_idx = idx + 1
                     sig_top = state["posiciones_y_top"][sig_idx] if sig_idx < len(state["posiciones_y_top"]) else top_img + alto_img
-                    deslizar_suave_px(sig_top, max(220.0, state["vel_comic_px"]), ev)
-                    ui_call(lambda n_i=sig_idx: (
-                        setattr(state, "__noop__", None),
+                    deslizar_suave_px(sig_top, max(200.0, state["vel_comic_px"]), ev)
+                    ui_call(lambda n_i=sig_idx, s_t=sig_top: (
                         state.update({"indice_actual": n_i}),
                         setattr(lbl_estado, "value", f"{n_i + 1}/{total}"),
-                        aplicar_offset_scroll(sig_top),
+                        aplicar_offset_scroll(s_t, actualizar_ui=False),
                     ))
 
             def _fin_ciclo():
@@ -1491,7 +1580,10 @@ def main(page: ft.Page):
             lbl_info_vineta.value = "Automático detenido"
             safe_update()
         else:
-            ciclo_automatico(state["indice_actual"])
+            recalcular_alturas_y_posiciones()
+            idx_visible = detectar_indice_visible()
+            state["indice_actual"] = idx_visible
+            ciclo_automatico(idx_visible)
 
     def toggle_pausa(_e=None):
         state["pausado_manual"] = not state["pausado_manual"]
@@ -1514,7 +1606,9 @@ def main(page: ft.Page):
     def repetir_audio(_e=None):
         if not state["imagenes"]:
             return
-        idx = state["indice_actual"]
+        recalcular_alturas_y_posiciones()
+        idx = detectar_indice_visible()
+        state["indice_actual"] = idx
         if state["auto_modo"]:
             ciclo_automatico(idx)
         else:
@@ -1844,8 +1938,8 @@ def main(page: ft.Page):
     btn_ocultar.on_click = alternar_ocultar
     btn_volver_guion.on_click = lambda _ev: _ir_a_tab(0)
 
-    btn_prev_flotante.on_click = lambda _ev: ir_a_vineta_manual(state["indice_actual"] - 1)
-    btn_next_flotante.on_click = lambda _ev: ir_a_vineta_manual(state["indice_actual"] + 1)
+    btn_prev_flotante.on_click = lambda _ev: ir_a_vineta_manual(detectar_indice_visible() - 1)
+    btn_next_flotante.on_click = lambda _ev: ir_a_vineta_manual(detectar_indice_visible() + 1)
     btn_ver_flotante.on_click = alternar_ocultar
     btn_salir_pc_flotante.on_click = alternar_pantalla_completa
 
@@ -1886,6 +1980,7 @@ def main(page: ft.Page):
     refrescar_nombres()
     aplicar_visibilidad_overlay()
     safe_update()
+    mostrar_dialogo_permisos_al_iniciar()
 
 
 if __name__ == "__main__":
