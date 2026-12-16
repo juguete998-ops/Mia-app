@@ -1,199 +1,1566 @@
+import asyncio
+import math
 import os
 import re
+import struct
+import threading
+import time
 import flet as ft
 
+try:
+    import edge_tts
+    HAS_EDGE_TTS = True
+except ImportError:
+    HAS_EDGE_TTS = False
+
+# ================= RUTAS Y CONFIGURACIÓN =================
+MEMORIA_INTERNA = "/storage/emulated/0" if os.path.isdir("/storage/emulated/0") else "/sdcard"
+RUTA_MANGAS = os.path.join(MEMORIA_INTERNA, "Download", "Mangas")
+CARPETA_AUDIOS_BASE = os.path.join(RUTA_MANGAS, "audios_generados")
+CARPETA_GUIONES = os.path.join(RUTA_MANGAS, "guiones")
+CARPETA_SALIDA_GUI = os.path.join(CARPETA_GUIONES, "Salida")
+SUB_VINETAS = "Vinetas"
+SUB_DIALOGOS = "Dialogos"
+
+PREFIJO_VINETA = "viñeta"
+DIGITOS_VINETA = 4
+LINEAS_EN_BLANCO_SEP = 1
+
 EXTENSIONES_IMG = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
-RUTA_MANGAS = "/storage/emulated/0/Download/Mangas"
+EXTENSIONES_AUD = (".mp3", ".ogg", ".wav")
+
+VOCES_DISPONIBLES = [
+    "es-MX-DaliaNeural",
+    "es-MX-JorgeNeural",
+    "es-ES-ElviraNeural",
+    "es-ES-AlvaroNeural",
+    "es-AR-ElenaNeural",
+    "es-CO-SalomeNeural",
+]
+
+OPCIONES_VEL_COMIC = [
+    "Aún más lento",
+    "Muy lento",
+    "Lento",
+    "Leve",
+    "Normal",
+    "Rápido",
+    "Muy rápido",
+    "Aún más rápido",
+]
+OPCIONES_VEL_LARGA = ["Muy lento", "Lento", "Leve", "Normal", "Rápido", "Muy rápido"]
+TIEMPOS_QUIETA = ["0.0s", "0.5s", "1.0s", "1.5s", "2.0s", "3.0s"]
+PAUSAS_SIN_AUDIO = ["2.0s", "3.0s", "4.0s", "5.0s", "7.0s", "10.0s"]
+ESPERAS_POST_AUDIO = ["0.0s", "1.0s", "1.5s", "2.0s", "3.0s", "4.0s", "5.0s"]
+REPETICIONES_LARGA = ["1x", "2x", "3x"]
+TIEMPOS_AUTO_OCULTAR = ["2s", "3s", "4s", "5s", "7s", "10s", "Nunca"]
+
+VEL_COMIC_PX_SEG = {
+    "Aún más lento": 42.0,
+    "Muy lento": 72.0,
+    "Lento": 112.0,
+    "Leve": 158.0,
+    "Normal": 245.0,
+    "Rápido": 390.0,
+    "Muy rápido": 580.0,
+    "Aún más rápido": 860.0,
+}
+
+FACTOR_LARGA = {
+    "Muy lento": 0.55,
+    "Lento": 0.75,
+    "Leve": 0.90,
+    "Normal": 1.15,
+    "Rápido": 1.55,
+    "Muy rápido": 2.10,
+}
+
+ETIQUETA_PASO = {
+    "abajo": "↓ Abajo",
+    "centro": "• Centro",
+    "arriba": "↑ Arriba",
+}
+
+RE_ROTULO_SEP = re.compile(
+    r"^[\s>\-*#\[\(]*(?:imagen|image|img|panel|viñeta|vineta|cuadro)"
+    r"[\s._:#°ºn\-]*([0-9]{1,6})[\s.:)\]\-*_>]*$",
+    re.IGNORECASE,
+)
+
+GUIA_INFORMACION = [
+    (
+        "1. Permisos en Android",
+        "Para leer y guardar archivos en /storage/emulated/0/Download/Mangas, activa 'Acceso a todos los archivos' "
+        "para esta app en Ajustes del teléfono > Aplicaciones > Permisos y toca Recargar."
+    ),
+    (
+        "2. Automático (OFF / ON)",
+        "Con 'Automático: ON', avanza de viñeta en viñeta desde la imagen actual, aplica los tiempos de audio/pausa "
+        "y desliza automáticamente. Al ponerlo en OFF detiene el avance automático."
+    ),
+    (
+        "3. Separar en 2 TXT y Generar Audios",
+        "En '1. Guion y Audios' puedes pegar o cargar un .txt, separar en Vinetas y Dialogos, convertir tartamudeo "
+        "y generar los .mp3 con edge-tts en Download/Mangas/audios_generados/<proyecto>."
+    ),
+    (
+        "4. Ajustes cómic y Ajustes largas",
+        "Configura velocidad del cómic, espera tras audio, pausa sin audio, enlace por Nº o nombre exacto, "
+        "auto-ocultar botones y la secuencia de pasos (Abajo, Centro, Arriba, repeticiones y pausas) para imágenes largas."
+    ),
+]
 
 
+# ================= FUNCIONES AUXILIARES =================
 def clave_natural(nombre):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", nombre or "")]
 
 
-def listar_carpetas_mangas():
-    if not os.path.exists(RUTA_MANGAS):
-        return [], f"No existe la ruta: {RUTA_MANGAS}"
-    if not os.path.isdir(RUTA_MANGAS):
-        return [], f"La ruta no es carpeta: {RUTA_MANGAS}"
+def sanear_nombre(nombre):
+    limpio = re.sub(r'[\\/:*?"<>|]+', "_", (nombre or "").strip())
+    limpio = re.sub(r"\s+", "_", limpio).strip("_")
+    return limpio or "comic_cap_1"
 
-    try:
-        items = os.listdir(RUTA_MANGAS)
-    except PermissionError as e:
-        return [], (
-            f"Sin permiso para leer {RUTA_MANGAS}. "
-            "Ve a Ajustes del celular > Aplicaciones > tu app > Permisos / Archivos y multimedia y activa el acceso."
-        )
-    except OSError as e:
-        return [], f"Error al leer Mangas: {e}"
 
-    carpetas = []
-    for item in items:
-        ruta = os.path.join(RUTA_MANGAS, item)
+def normalizar_clave_stem(stem):
+    s = (stem or "").strip().lower().replace("ñ", "n")
+    return re.sub(r"[_\-\s]+", " ", s).strip()
+
+
+def leer_texto_seguro(ruta):
+    with open(ruta, "rb") as f:
+        d = f.read()
+    if d.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return d.decode("utf-16")
+    for cod in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
         try:
-            if os.path.isdir(ruta):
-                carpetas.append(item)
-        except OSError:
+            return d.decode(cod)
+        except UnicodeDecodeError:
             continue
-
-    carpetas.sort(key=clave_natural)
-    return carpetas, None
+    return d.decode("utf-8", errors="replace")
 
 
-def listar_imagenes_en_carpeta(ruta_carpeta):
-    if not os.path.isdir(ruta_carpeta):
-        return [], "La carpeta elegida no existe o no es accesible."
+def _limpiar_bloque_sep(buf):
+    while buf and not buf[0].strip():
+        buf.pop(0)
+    while buf and not buf[-1].strip():
+        buf.pop()
+    return "\n".join(buf)
 
-    archivos_directos = []
-    try:
-        items = os.listdir(ruta_carpeta)
-    except PermissionError:
-        return [], (
-            "Permiso denegado al abrir la carpeta. "
-            "Activa el permiso de archivos de la app en Ajustes del celular y toca Recargar."
-        )
-    except OSError as e:
-        return [], f"Error leyendo carpeta ({e})"
 
-    for item in items:
-        ruta = os.path.join(ruta_carpeta, item)
-        try:
-            if os.path.isfile(ruta) and item.lower().endswith(EXTENSIONES_IMG):
-                archivos_directos.append(ruta)
-        except OSError:
-            continue
+def separar_guion_en_dos_listas(texto):
+    vinetas, bloques, vacios, previo, buf = [], [], [], [], []
+    for linea in (texto or "").splitlines():
+        m = RE_ROTULO_SEP.match(linea)
+        if m:
+            b = _limpiar_bloque_sep(buf)
+            buf = []
+            if vinetas:
+                if b:
+                    bloques.append(b)
+                else:
+                    vacios.append(vinetas[-1])
+            elif b:
+                previo.append(b)
+            vinetas.append(f"{PREFIJO_VINETA}_{int(m.group(1)):0{DIGITOS_VINETA}d}")
+        else:
+            buf.append(linea.rstrip())
 
-    if archivos_directos:
-        archivos_directos.sort(key=lambda r: clave_natural(os.path.basename(r)))
-        return archivos_directos, None
+    b = _limpiar_bloque_sep(buf)
+    if vinetas:
+        if b:
+            bloques.append(b)
+        else:
+            vacios.append(vinetas[-1])
+    elif b:
+        previo.append(b)
 
-    archivos_subcarpetas = []
-    error_walk = None
+    return vinetas, previo + bloques, vacios, bool(previo)
 
-    def _on_walk_error(err):
-        nonlocal error_walk
-        if error_walk is None:
-            error_walk = str(err)
 
-    try:
-        for raiz, _dirs, archivos in os.walk(ruta_carpeta, onerror=_on_walk_error):
-            for nombre in archivos:
-                if nombre.lower().endswith(EXTENSIONES_IMG):
-                    archivos_subcarpetas.append(os.path.join(raiz, nombre))
-    except PermissionError:
-        return [], (
-            "Permiso denegado en subcarpetas. "
-            "Activa el permiso de archivos en Ajustes del celular y toca Recargar."
-        )
-    except OSError as e:
-        return [], f"Error recorriendo subcarpetas ({e})"
+def guardar_lista_txt(ruta, elementos):
+    os.makedirs(os.path.dirname(ruta), exist_ok=True)
+    with open(ruta, "w", encoding="utf-8", newline="\n") as f:
+        if elementos:
+            f.write(("\n" * (LINEAS_EN_BLANCO_SEP + 1)).join(elementos) + "\n")
+        else:
+            f.write("")
+        f.flush()
+        os.fsync(f.fileno())
 
-    archivos_subcarpetas.sort(
-        key=lambda r: (
-            clave_natural(os.path.relpath(os.path.dirname(r), ruta_carpeta)),
-            clave_natural(os.path.basename(r)),
-        )
+
+def ejecutar_separador_archivos(texto_guion, nombre_proyecto):
+    nombre_limpio = sanear_nombre(nombre_proyecto)
+    vinetas, bloques, vacios, _previo = separar_guion_en_dos_listas(texto_guion)
+    ruta_vinetas = os.path.join(CARPETA_SALIDA_GUI, SUB_VINETAS, f"{nombre_limpio}.txt")
+    ruta_dialogos = os.path.join(CARPETA_SALIDA_GUI, SUB_DIALOGOS, f"{nombre_limpio}.txt")
+    if vinetas:
+        guardar_lista_txt(ruta_vinetas, vinetas)
+        guardar_lista_txt(ruta_dialogos, bloques)
+    return ruta_vinetas, ruta_dialogos, vinetas, bloques, vacios
+
+
+def _reemplazar_tartamudeo(match):
+    signos_previos = match.group(1) or ""
+    frag = match.group(2)
+    palabra = match.group(3)
+    if len(frag) == 1:
+        m_sil = re.match(r"^([a-záéíóúüñA-ZÁÉÍÓÚÜÑ]+[aeiouáéíóúüñ])", palabra, re.IGNORECASE)
+        if m_sil:
+            silaba = m_sil.group(1)
+            if frag.isupper():
+                silaba = silaba.capitalize()
+            return f"{signos_previos}{silaba}-{palabra}"
+    return f"{signos_previos}{frag}-{palabra}"
+
+
+def convertir_tartamudeo_en_texto(texto):
+    if not texto:
+        return ""
+    return re.sub(
+        r"(¿|¡)?\b([a-záéíóúüñA-ZÁÉÍÓÚÜÑ]{1,3})-([a-záéíóúüñA-ZÁÉÍÓÚÜÑ]{2,})",
+        _reemplazar_tartamudeo,
+        texto,
     )
 
-    if not archivos_subcarpetas and error_walk:
-        return [], f"0 imágenes • Aviso: {error_walk}"
 
-    return archivos_subcarpetas, None
+def limpiar_bloque_para_tts(texto):
+    if not texto:
+        return ""
+    lineas_limpias = []
+    for raw in texto.splitlines():
+        t = raw.replace("\u00a0", " ").replace("\r", "").strip()
+        if not t or RE_ROTULO_SEP.match(t):
+            continue
+        if re.match(r"^\*?Nota de traducci[oó]n", t, re.IGNORECASE):
+            continue
+        t = re.sub(r"\*+\s*\([^)]*\)\s*\*+", " ", t)
+        t = re.sub(r"\([^)]*\)", " ", t)
+        t = re.sub(r"^[-*•–—]+\s*", "", t)
+        t = t.replace("«", "").replace("»", "").replace("“", '"').replace("”", '"').replace("~", "")
+        t = t.replace("*", "").strip()
+        if t:
+            lineas_limpias.append(t)
+
+    unido = " ".join(lineas_limpias).strip()
+    if not unido:
+        return ""
+    unido = convertir_tartamudeo_en_texto(unido)
+    unido = re.sub(r"([a-záéíóúüñA-ZÁÉÍÓÚÜÑ])\1{4,}", r"\1\1\1\1", unido)
+    return re.sub(r"\s+", " ", unido).strip()
 
 
+def extraer_numero_de_nombre(nombre):
+    base = os.path.splitext(nombre or "")[0]
+    m_img = re.search(r"(?:vi[nñ]eta|im[aá]gen(?:es)?|panel|cuadro)[_\s-]*(\d+)", base, re.IGNORECASE)
+    if m_img:
+        return int(m_img.group(1))
+    m_num = re.search(r"(\d+)", base)
+    return int(m_num.group(1)) if m_num else None
+
+
+def leer_tareas_desde_archivos_guardados(ruta_vinetas, ruta_dialogos, carpeta_out):
+    if not os.path.isfile(ruta_dialogos):
+        return [], {}, {}
+    contenido_dialogos = leer_texto_seguro(ruta_dialogos)
+    bloques_guardados = [
+        b.strip() for b in re.split(r"\r?\n\s*\r?\n", contenido_dialogos.strip()) if b.strip()
+    ]
+    vinetas_guardadas = []
+    if os.path.isfile(ruta_vinetas):
+        vinetas_guardadas = [ln.strip() for ln in leer_texto_seguro(ruta_vinetas).splitlines() if ln.strip()]
+
+    tareas, textos_por_stem, textos_por_num = [], {}, {}
+    for idx, bloque_raw in enumerate(bloques_guardados):
+        texto_tts = limpiar_bloque_para_tts(bloque_raw)
+        if not texto_tts:
+            continue
+        if idx < len(vinetas_guardadas):
+            stem_vin = vinetas_guardadas[idx]
+            num_img = extraer_numero_de_nombre(stem_vin) or (idx + 1)
+        else:
+            num_img = idx + 1
+            stem_vin = f"{PREFIJO_VINETA}_{num_img:0{DIGITOS_VINETA}d}"
+
+        nombre_mp3 = f"{stem_vin}.mp3"
+        ruta_mp3 = os.path.join(carpeta_out, nombre_mp3) if carpeta_out else nombre_mp3
+        textos_por_stem[stem_vin.lower()] = texto_tts
+        textos_por_stem[normalizar_clave_stem(stem_vin)] = texto_tts
+        textos_por_num[num_img] = texto_tts
+        tareas.append((num_img, nombre_mp3, ruta_mp3, texto_tts))
+
+    return tareas, textos_por_stem, textos_por_num
+
+
+def renombrar_audios_con_txt_vinetas(carpeta_audios, ruta_txt_vinetas):
+    if not carpeta_audios or not os.path.isdir(carpeta_audios):
+        return 0, 0, "No existe la carpeta de audios."
+    if not ruta_txt_vinetas or not os.path.isfile(ruta_txt_vinetas):
+        return 0, 0, "No existe el archivo .txt de viñetas."
+    try:
+        nombres_destino = [ln.strip() for ln in leer_texto_seguro(ruta_txt_vinetas).splitlines() if ln.strip()]
+    except Exception as e:
+        return 0, 0, f"Error leyendo TXT: {e}"
+    if not nombres_destino:
+        return 0, 0, "El archivo de viñetas está vacío."
+
+    audios = sorted(
+        (
+            a for a in os.listdir(carpeta_audios)
+            if a.lower().endswith(".mp3") and os.path.isfile(os.path.join(carpeta_audios, a))
+        ),
+        key=clave_natural,
+    )
+    if not audios:
+        return 0, 0, "No hay archivos .mp3 en la carpeta."
+
+    pares = list(zip(
+        audios,
+        [f"{sanear_nombre(n) if not n.startswith('viñeta_') else n}.mp3" for n in nombres_destino],
+    ))
+    temporales, ok = [], 0
+    for idx, (viejo, nuevo) in enumerate(pares):
+        ruta_vieja = os.path.join(carpeta_audios, viejo)
+        ruta_final = os.path.join(carpeta_audios, nuevo)
+        if os.path.abspath(ruta_vieja) == os.path.abspath(ruta_final):
+            ok += 1
+            continue
+        ruta_tmp = os.path.join(carpeta_audios, f"__tmp_ren_{idx}_{viejo}")
+        try:
+            os.rename(ruta_vieja, ruta_tmp)
+            temporales.append((ruta_tmp, ruta_final))
+        except OSError:
+            pass
+
+    for ruta_tmp, ruta_final in temporales:
+        try:
+            if os.path.exists(ruta_final):
+                os.remove(ruta_final)
+            os.rename(ruta_tmp, ruta_final)
+            ok += 1
+        except OSError:
+            pass
+
+    return ok, len(pares), f"Renombrados {ok}/{len(pares)} según {os.path.basename(ruta_txt_vinetas)}"
+
+
+def leer_dimensiones_rapidas(ruta_img):
+    try:
+        with open(ruta_img, "rb") as f:
+            cab = f.read(32)
+            if len(cab) >= 24 and cab[:8] == b"\x89PNG\r\n\x1a\n":
+                w, h = struct.unpack(">II", cab[16:24])
+                if w > 0 and h > 0:
+                    return int(w), int(h)
+            if len(cab) >= 2 and cab[:2] == b"\xff\xd8":
+                f.seek(2)
+                while True:
+                    marcador = f.read(2)
+                    if len(marcador) < 2 or marcador[0] != 0xFF:
+                        break
+                    m = marcador[1]
+                    if m in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                        f.read(3)
+                        dim = f.read(4)
+                        if len(dim) == 4:
+                            h, w = struct.unpack(">HH", dim)
+                            if w > 0 and h > 0:
+                                return int(w), int(h)
+                        break
+                    if m in (0xD8, 0xD9, 0x01) or (0xD0 <= m <= 0xD7):
+                        continue
+                    tam_b = f.read(2)
+                    if len(tam_b) < 2:
+                        break
+                    tam = struct.unpack(">H", tam_b)[0]
+                    if tam < 2:
+                        break
+                    f.seek(tam - 2, os.SEEK_CUR)
+    except Exception:
+        pass
+    return None, None
+
+
+def listar_contenido_carpeta(ruta_carpeta):
+    subcarpetas, archivos_txt = [], []
+    if not ruta_carpeta or not os.path.isdir(ruta_carpeta):
+        return subcarpetas, archivos_txt
+    try:
+        for nombre in os.listdir(ruta_carpeta):
+            ruta_full = os.path.join(ruta_carpeta, nombre)
+            if os.path.isdir(ruta_full):
+                subcarpetas.append(nombre)
+            elif os.path.isfile(ruta_full) and nombre.lower().endswith(".txt"):
+                archivos_txt.append(ruta_full)
+    except Exception:
+        pass
+    subcarpetas.sort(key=clave_natural)
+    archivos_txt.sort(key=lambda r: os.path.getmtime(r) if os.path.exists(r) else 0.0, reverse=True)
+    return subcarpetas, archivos_txt
+
+
+def listar_archivos_guion():
+    encontrados = []
+    try:
+        os.makedirs(CARPETA_GUIONES, exist_ok=True)
+    except Exception:
+        pass
+    if os.path.isdir(CARPETA_GUIONES):
+        for raiz, _dirs, archivos in os.walk(CARPETA_GUIONES):
+            for nombre in archivos:
+                if nombre.lower().endswith(".txt"):
+                    encontrados.append(os.path.join(raiz, nombre))
+    carp_dl = os.path.join(MEMORIA_INTERNA, "Download")
+    if os.path.isdir(carp_dl):
+        try:
+            for nombre in os.listdir(carp_dl):
+                ruta_d = os.path.join(carp_dl, nombre)
+                if os.path.isfile(ruta_d) and nombre.lower().endswith(".txt"):
+                    encontrados.append(ruta_d)
+        except Exception:
+            pass
+    unicos = list(dict.fromkeys(encontrados))
+    unicos.sort(key=lambda r: os.path.getmtime(r) if os.path.exists(r) else 0.0, reverse=True)
+    return unicos
+
+
+def listar_nombres_reutilizables():
+    nombres, vistos = [], set()
+    for carpeta_scan in (RUTA_MANGAS, CARPETA_AUDIOS_BASE):
+        if os.path.isdir(carpeta_scan):
+            try:
+                for d in sorted(os.listdir(carpeta_scan), key=clave_natural):
+                    if (
+                        os.path.isdir(os.path.join(carpeta_scan, d))
+                        and d not in ("audios_generados", "guiones", "Salida")
+                        and d not in vistos
+                    ):
+                        vistos.add(d)
+                        nombres.append(d)
+            except Exception:
+                pass
+    for ruta_txt in listar_archivos_guion():
+        base = os.path.splitext(os.path.basename(ruta_txt))[0].strip()
+        if base and base not in vistos:
+            vistos.add(base)
+            nombres.append(base)
+    return nombres
+
+
+def listar_subcarpetas_mangas(ruta):
+    if not ruta or not os.path.exists(ruta):
+        return []
+    try:
+        return sorted(
+            [
+                d for d in os.listdir(ruta)
+                if os.path.isdir(os.path.join(ruta, d)) and d not in ("audios_generados", "guiones")
+            ],
+            key=clave_natural,
+        )
+    except Exception:
+        return []
+
+
+def listar_carpetas_de_audios():
+    if not os.path.exists(CARPETA_AUDIOS_BASE):
+        return []
+    try:
+        return sorted(
+            [d for d in os.listdir(CARPETA_AUDIOS_BASE) if os.path.isdir(os.path.join(CARPETA_AUDIOS_BASE, d))],
+            key=clave_natural,
+        )
+    except Exception:
+        return []
+
+
+def buscar_carpeta_audio_coincidente(carpeta_imagenes):
+    if not carpeta_imagenes:
+        return None
+    nombre_base = os.path.basename(os.path.normpath(carpeta_imagenes))
+    if not nombre_base:
+        return None
+    for cand in (
+        os.path.join(CARPETA_AUDIOS_BASE, nombre_base),
+        os.path.join(CARPETA_AUDIOS_BASE, sanear_nombre(nombre_base)),
+    ):
+        if os.path.isdir(cand):
+            return cand
+    if os.path.isdir(CARPETA_AUDIOS_BASE):
+        try:
+            objetivo = nombre_base.strip().lower()
+            objetivo_san = sanear_nombre(nombre_base).lower()
+            for d in os.listdir(CARPETA_AUDIOS_BASE):
+                ruta_d = os.path.join(CARPETA_AUDIOS_BASE, d)
+                if os.path.isdir(ruta_d) and d.strip().lower() in (objetivo, objetivo_san):
+                    return ruta_d
+        except Exception:
+            pass
+    return None
+
+
+def listar_imagenes(carpeta):
+    if not carpeta or not os.path.exists(carpeta):
+        return []
+    try:
+        imgs = [
+            f for f in os.listdir(carpeta)
+            if os.path.isfile(os.path.join(carpeta, f)) and f.lower().endswith(EXTENSIONES_IMG)
+        ]
+        imgs.sort(
+            key=lambda f: (
+                (0, extraer_numero_de_nombre(f), clave_natural(f))
+                if extraer_numero_de_nombre(f) is not None
+                else (1, 0, clave_natural(f))
+            )
+        )
+        return [os.path.join(carpeta, f) for f in imgs]
+    except Exception:
+        return []
+
+
+def cargar_mapa_audios_por_nombre(carpeta_audio):
+    por_stem, por_num = {}, {}
+    if not carpeta_audio or not os.path.exists(carpeta_audio):
+        return por_stem, por_num
+    try:
+        archivos = sorted(
+            [
+                f for f in os.listdir(carpeta_audio)
+                if os.path.isfile(os.path.join(carpeta_audio, f)) and f.lower().endswith(EXTENSIONES_AUD)
+            ],
+            key=clave_natural,
+        )
+        for f in archivos:
+            ruta = os.path.join(carpeta_audio, f)
+            stem_raw = os.path.splitext(f)[0].strip().lower()
+            stem_norm = normalizar_clave_stem(stem_raw)
+            if stem_raw and stem_raw not in por_stem:
+                por_stem[stem_raw] = ruta
+            if stem_norm and stem_norm not in por_stem:
+                por_stem[stem_norm] = ruta
+            num = extraer_numero_de_nombre(f)
+            if num is not None and num not in por_num:
+                por_num[num] = ruta
+    except Exception:
+        pass
+    return por_stem, por_num
+
+
+async def _generar_lote_mp3_concurrente(tareas, voz, on_progreso, concurrencia=3):
+    semaforo = asyncio.Semaphore(concurrencia)
+    total = len(tareas)
+    estado = {"paso": 0, "ok": 0, "err": 0}
+    lock = asyncio.Lock()
+
+    async def _procesar_uno(item):
+        num_img, nombre_mp3, ruta_mp3, texto_tts = item
+        exito = False
+        async with semaforo:
+            for intento in range(2):
+                try:
+                    comunicador = edge_tts.Communicate(texto_tts, voz)
+                    await comunicador.save(ruta_mp3)
+                    if os.path.exists(ruta_mp3) and os.path.getsize(ruta_mp3) > 0:
+                        exito = True
+                        break
+                except Exception as e:
+                    if intento == 1:
+                        print(f"Error en {nombre_mp3} (img {num_img}): {e}")
+                    await asyncio.sleep(0.4)
+
+        async with lock:
+            estado["paso"] += 1
+            if exito:
+                estado["ok"] += 1
+            else:
+                estado["err"] += 1
+            on_progreso(estado["paso"], total, estado["ok"], estado["err"])
+
+    await asyncio.gather(*(_procesar_uno(t) for t in tareas))
+    return estado["ok"], estado["err"]
+
+
+# ================= APLICACIÓN FLET =================
 def main(page: ft.Page):
-    page.title = "Lector de Cómics"
+    page.title = "Cómic Studio Unificado"
     page.bgcolor = ft.Colors.BLACK
     page.padding = 0
 
-    carpeta_seleccionada = {"nombre": None}
+    # Estado Generador / Separador / Audios
+    state = {
+        "generando": False,
+        "archivos_guion": [],
+        "ruta_explorador": CARPETA_GUIONES,
+        "lista_etiquetas_guion": [],
+        "ruta_base": RUTA_MANGAS if os.path.isdir(RUTA_MANGAS) else MEMORIA_INTERNA,
+        "imagenes": [],
+        "dimensiones_orig": [],
+        "alturas_imgs": [],
+        "posiciones_y_top": [],
+        "audios_por_stem": {},
+        "audios_por_num": {},
+        "textos_por_stem": {},
+        "textos_por_num": {},
+        "carpeta_audio_actual": None,
+        "modo_estricto_nombre": False,
+        "auto_modo": False,
+        "pausado_manual": False,
+        "silenciado": False,
+        "botones_visibles": True,
+        "pantalla_completa": False,
+        "indice_actual": 0,
+        "vel_comic_px": VEL_COMIC_PX_SEG["Leve"],
+        "factor_larga": FACTOR_LARGA["Leve"],
+        "segundos_quieta_arriba": 1.0,
+        "segundos_quieta_centro": 0.5,
+        "segundos_quieta_abajo": 0.5,
+        "segundos_sin_audio": 3.5,
+        "segundos_post_audio": 1.5,
+        "segundos_auto_ocultar_pc": 3.0,
+        "pasos_larga": ["abajo"],
+        "repeticiones_larga": 1,
+        "audio_activo": None,
+        "audio_restante": 0.0,
+        "stop_loop": threading.Event(),
+        "activo_id": 0,
+    }
 
-    lbl_estado = ft.Text(
-        "Elige una carpeta de Mangas",
-        color=ft.Colors.WHITE,
-        size=13,
-        selectable=True,
+    def safe_update():
+        try:
+            page.update()
+        except Exception:
+            pass
+
+    def ui_call(fn):
+        def _run():
+            try:
+                fn()
+                safe_update()
+            except Exception:
+                pass
+        try:
+            if hasattr(page, "run_task"):
+                async def _coro():
+                    _run()
+                page.run_task(_coro)
+            else:
+                _run()
+        except Exception:
+            _run()
+
+    def estimar_duracion_audio(ruta_mp3, idx):
+        texto = ""
+        if 0 <= idx < len(state["imagenes"]):
+            base = os.path.splitext(os.path.basename(state["imagenes"][idx]))[0].strip().lower()
+            norm = normalizar_clave_stem(base)
+            num = extraer_numero_de_nombre(base)
+            texto = state["textos_por_stem"].get(base) or state["textos_por_stem"].get(norm) or ""
+            if not texto and num is not None:
+                texto = state["textos_por_num"].get(num, "")
+        if texto:
+            palabras = max(1, len(texto.split()))
+            return max(1.5, min(25.0, palabras / 2.6))
+        try:
+            if ruta_mp3 and os.path.isfile(ruta_mp3):
+                tam = os.path.getsize(ruta_mp3)
+                return max(1.5, min(25.0, tam / 16000.0))
+        except Exception:
+            pass
+        return 2.5
+
+    # ---------- CONTROLES VISTA 1: GUION Y AUDIOS ----------
+    spinner_nombres = ft.Dropdown(
+        value="comic_cap_1",
+        options=[ft.dropdown.Option("comic_cap_1")],
+        expand=True,
+        text_size=12,
     )
-    lista_imagenes = ft.Column(
+    txt_carpeta = ft.TextField(value="comic_cap_1", expand=True, text_size=13)
+    spinner_voz = ft.Dropdown(
+        value=VOCES_DISPONIBLES[0],
+        options=[ft.dropdown.Option(v) for v in VOCES_DISPONIBLES],
+        expand=True,
+        text_size=12,
+    )
+    txt_guion = ft.TextField(
+        value="",
+        hint_text="Pega aquí tu guion con 'Imagen 1', 'Imagen 3'... Guarda Vinetas y Dialogos y genera audios con edge-tts.",
+        multiline=True,
+        min_lines=6,
+        max_lines=10,
+        expand=True,
+        text_size=13,
+    )
+    barra_progreso = ft.ProgressBar(value=0, height=10)
+    lbl_gen_estado = ft.Text(
+        "Listo" if HAS_EDGE_TTS else "edge-tts no instalado (añádelo a pyproject.toml)",
+        color=ft.Colors.WHITE,
+        size=12,
+    )
+    btn_generar = ft.Button(
+        "TODO EN UNO: Guardar 2 TXT -> Leer Dialogos -> Generar Audios",
+        bgcolor=ft.Colors.GREEN_700,
+        color=ft.Colors.WHITE,
+    )
+
+    # ---------- CONTROLES VISTA 2: LECTOR ----------
+    columna_vinetas = ft.Column(
         scroll=ft.ScrollMode.AUTO,
         expand=True,
         spacing=0,
     )
-    fila_carpetas = ft.Row(scroll=ft.ScrollMode.AUTO, spacing=8)
+    lbl_estado = ft.Text("Listo", color=ft.Colors.WHITE, size=11)
+    lbl_info_vineta = ft.Text("", color=ft.Colors.AMBER_200, size=11)
 
-    def cargar_carpeta(nombre_carpeta):
-        carpeta_seleccionada["nombre"] = nombre_carpeta
-        ruta_carpeta = os.path.join(RUTA_MANGAS, nombre_carpeta)
-        imgs, err = listar_imagenes_en_carpeta(ruta_carpeta)
-        lista_imagenes.controls.clear()
+    btn_pausar = ft.Button("Pausar", bgcolor=ft.Colors.AMBER_800, color=ft.Colors.WHITE)
+    btn_silenciar = ft.Button("Silenciar", bgcolor=ft.Colors.GREY_800, color=ft.Colors.WHITE)
+    btn_repetir = ft.Button("Repetir Audio", bgcolor=ft.Colors.BLUE_700, color=ft.Colors.WHITE)
+    btn_auto = ft.Button("Automático: OFF", bgcolor=ft.Colors.GREEN_700, color=ft.Colors.WHITE)
+    btn_pc = ft.Button("P. Completa", bgcolor=ft.Colors.INDIGO_700, color=ft.Colors.WHITE)
+    btn_ocultar = ft.Button("Ocultar", bgcolor=ft.Colors.GREY_900, color=ft.Colors.WHITE)
+    btn_ver_flotante = ft.Button(
+        "Ver",
+        bgcolor=ft.Colors.BLACK54,
+        color=ft.Colors.WHITE,
+        visible=False,
+    )
 
-        if err:
-            lbl_estado.value = f"{nombre_carpeta}: {err}"
-            page.update()
+    panel_controles_lector = ft.Column(
+        spacing=4,
+        controls=[
+            ft.Row([btn_pausar, btn_silenciar, btn_repetir], spacing=4, run_spacing=4),
+            ft.Row([btn_auto, btn_pc, btn_ocultar], spacing=4, run_spacing=4),
+        ],
+    )
+
+    def refrescar_nombres(seleccionar=None):
+        nombres = listar_nombres_reutilizables()
+        if not nombres:
+            nombres = ["comic_cap_1"]
+        spinner_nombres.options = [ft.dropdown.Option(n) for n in nombres]
+        if seleccionar and seleccionar in nombres:
+            spinner_nombres.value = seleccionar
+        elif spinner_nombres.value not in nombres:
+            spinner_nombres.value = nombres[0]
+
+    def cargar_dialogos_si_existen(nombre_proyecto):
+        nom = sanear_nombre(nombre_proyecto)
+        ruta_vin = os.path.join(CARPETA_SALIDA_GUI, SUB_VINETAS, f"{nom}.txt")
+        ruta_dia = os.path.join(CARPETA_SALIDA_GUI, SUB_DIALOGOS, f"{nom}.txt")
+        if os.path.isfile(ruta_dia):
+            try:
+                _t, p_stem, p_num = leer_tareas_desde_archivos_guardados(ruta_vin, ruta_dia, "")
+                state["textos_por_stem"].update(p_stem)
+                state["textos_por_num"].update(p_num)
+            except Exception:
+                pass
+
+    def cargar_archivo_en_editor(ruta_archivo):
+        if not ruta_archivo or not os.path.exists(ruta_archivo):
+            lbl_gen_estado.value = "No se pudo abrir el archivo .txt"
+            safe_update()
             return
+        try:
+            contenido = leer_texto_seguro(ruta_archivo)
+            txt_guion.value = contenido
+            vinetas, _b, _v, _p = separar_guion_en_dos_listas(contenido)
+            state["lista_etiquetas_guion"] = vinetas
+            base_sin_ext = os.path.splitext(os.path.basename(ruta_archivo))[0]
+            if base_sin_ext and base_sin_ext.lower() != "guion":
+                txt_carpeta.value = sanear_nombre(base_sin_ext)
+            refrescar_nombres(seleccionar=base_sin_ext)
+            lbl_gen_estado.value = f"Cargado: {os.path.basename(ruta_archivo)} ({len(vinetas)} viñetas)"
+        except Exception as e:
+            lbl_gen_estado.value = f"Error leyendo: {e}"
+        safe_update()
+
+    def abrir_dialogo_nombre_proyecto(_e=None):
+        campo = ft.TextField(value=txt_carpeta.value or "comic_cap_1", label="Nombre del Anime / Capítulo")
+
+        def _cerrar(dlg):
+            dlg.open = False
+            safe_update()
+
+        def _guardar_solo(e):
+            nom = sanear_nombre(campo.value)
+            txt_carpeta.value = nom
+            refrescar_nombres(seleccionar=nom)
+            lbl_gen_estado.value = f"Proyecto listo: {nom}"
+            _cerrar(dlg)
+
+        def _guardar_y_generar(e):
+            nom = sanear_nombre(campo.value)
+            txt_carpeta.value = nom
+            refrescar_nombres(seleccionar=nom)
+            _cerrar(dlg)
+            iniciar_flujo_completo(None)
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Identificar Proyecto"),
+            content=campo,
+            actions=[
+                ft.TextButton("Guardar Nombre", on_click=_guardar_solo),
+                ft.FilledButton("Separar y Generar", on_click=_guardar_y_generar),
+            ],
+        )
+        page.overlay.append(dlg)
+        dlg.open = True
+        safe_update()
+
+    def abrir_explorador_guiones(_e=None):
+        try:
+            os.makedirs(CARPETA_GUIONES, exist_ok=True)
+        except Exception:
+            pass
+        if not os.path.isdir(state["ruta_explorador"]):
+            state["ruta_explorador"] = CARPETA_GUIONES if os.path.isdir(CARPETA_GUIONES) else MEMORIA_INTERNA
+
+        lista_col = ft.Column(scroll=ft.ScrollMode.AUTO, height=340, spacing=4)
+        lbl_r = ft.Text(state["ruta_explorador"], size=11)
+
+        def poblar():
+            lista_col.controls.clear()
+            lbl_r.value = state["ruta_explorador"]
+            subs, txts = listar_contenido_carpeta(state["ruta_explorador"])
+            for sub in subs:
+                ruta_sub = os.path.join(state["ruta_explorador"], sub)
+                def _entrar(_ev, d=ruta_sub):
+                    state["ruta_explorador"] = d
+                    poblar()
+                    safe_update()
+                lista_col.controls.append(
+                    ft.Button(f"[Carpeta] {sub}", on_click=_entrar)
+                )
+            for r_txt in txts:
+                def _elegir(_ev, a=r_txt):
+                    dlg.open = False
+                    safe_update()
+                    cargar_archivo_en_editor(a)
+                lista_col.controls.append(
+                    ft.Button(f"[TXT] {os.path.basename(r_txt)}", on_click=_elegir)
+                )
+            if not subs and not txts:
+                lista_col.controls.append(ft.Text("Sin carpetas ni .txt aquí.", size=12))
+
+        def _atras(_ev):
+            actual = os.path.abspath(state["ruta_explorador"])
+            if actual not in (os.path.abspath(MEMORIA_INTERNA), "/"):
+                padre = os.path.dirname(actual)
+                if os.path.isdir(padre):
+                    state["ruta_explorador"] = padre
+                    poblar()
+                    safe_update()
+
+        def _ir_guiones(_ev):
+            state["ruta_explorador"] = CARPETA_GUIONES
+            poblar()
+            safe_update()
+
+        def _ir_mangas(_ev):
+            state["ruta_explorador"] = RUTA_MANGAS if os.path.isdir(RUTA_MANGAS) else MEMORIA_INTERNA
+            poblar()
+            safe_update()
+
+        poblar()
+        dlg = ft.AlertDialog(
+            title=ft.Text("Explorar Guiones .txt"),
+            content=ft.Column(
+                tight=True,
+                spacing=6,
+                controls=[
+                    lbl_r,
+                    ft.Row([
+                        ft.Button("< Atrás", on_click=_atras),
+                        ft.Button("Guiones", on_click=_ir_guiones),
+                        ft.Button("Mangas", on_click=_ir_mangas),
+                    ], spacing=4, wrap=True),
+                    lista_col,
+                ],
+            ),
+            actions=[
+                ft.TextButton("Cerrar", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update())),
+            ],
+        )
+        page.overlay.append(dlg)
+        dlg.open = True
+        safe_update()
+
+    def pegar_portapapeles(_e=None):
+        texto = None
+        try:
+            if hasattr(page, "get_clipboard"):
+                res = page.get_clipboard()
+                if asyncio.iscoroutine(res):
+                    async def _get():
+                        val = await res
+                        if val:
+                            txt_guion.value = str(val)
+                            lbl_gen_estado.value = "Pegado desde portapapeles"
+                            safe_update()
+                    page.run_task(_get)
+                    return
+                texto = res
+        except Exception:
+            texto = None
+        if texto:
+            txt_guion.value = str(texto)
+            vinetas, _b, _v, _p = separar_guion_en_dos_listas(str(texto))
+            state["lista_etiquetas_guion"] = vinetas
+            lbl_gen_estado.value = f"Pegado ({len(vinetas)} viñetas)"
+            abrir_dialogo_nombre_proyecto()
+        else:
+            lbl_gen_estado.value = "Escribe o pega tu guion en el cuadro de texto"
+        safe_update()
+
+    def aplicar_tartamudeo(_e=None):
+        actual = txt_guion.value or ""
+        if not actual.strip():
+            lbl_gen_estado.value = "Pega o carga un guion primero"
+        else:
+            txt_guion.value = convertir_tartamudeo_en_texto(actual)
+            lbl_gen_estado.value = "Tartamudeo convertido"
+        safe_update()
+
+    def solo_separar(_e=None):
+        texto = (txt_guion.value or "").strip()
+        if not texto:
+            lbl_gen_estado.value = "Pega o carga un guion antes de separar"
+            safe_update()
+            return
+        nombre_proy = sanear_nombre(txt_carpeta.value)
+        txt_carpeta.value = nombre_proy
+        try:
+            _rv, _rd, vinetas, bloques, vacios = ejecutar_separador_archivos(texto, nombre_proy)
+        except PermissionError:
+            lbl_gen_estado.value = "Sin permiso para escribir en Download/Mangas. Actívalo en Ajustes."
+            safe_update()
+            return
+        if not vinetas:
+            lbl_gen_estado.value = "No se detectaron líneas 'Imagen N' para separar"
+            safe_update()
+            return
+        refrescar_nombres(seleccionar=nombre_proy)
+        aviso = f" ({len(vacios)} sin texto)" if vacios else ""
+        lbl_gen_estado.value = f"Guardados [{nombre_proy}]: {len(vinetas)} viñetas / {len(bloques)} diálogos{aviso}"
+        safe_update()
+
+    def solo_renombrar(_e=None):
+        nombre_proy = sanear_nombre(txt_carpeta.value)
+        carpeta_out = os.path.join(CARPETA_AUDIOS_BASE, nombre_proy)
+        ruta_vin = os.path.join(CARPETA_SALIDA_GUI, SUB_VINETAS, f"{nombre_proy}.txt")
+        _ok, _tot, msg = renombrar_audios_con_txt_vinetas(carpeta_out, ruta_vin)
+        lbl_gen_estado.value = msg
+        safe_update()
+
+    def limpiar_guion(_e=None):
+        txt_guion.value = ""
+        state["lista_etiquetas_guion"] = []
+        lbl_gen_estado.value = "Cuadro de guion limpiado"
+        safe_update()
+
+    def iniciar_flujo_completo(_e=None):
+        if state["generando"]:
+            return
+        if not HAS_EDGE_TTS:
+            lbl_gen_estado.value = "Falta edge-tts en pyproject.toml"
+            safe_update()
+            return
+
+        nombre_sub = sanear_nombre(txt_carpeta.value)
+        txt_carpeta.value = nombre_sub
+        ruta_vinetas = os.path.join(CARPETA_SALIDA_GUI, SUB_VINETAS, f"{nombre_sub}.txt")
+        ruta_dialogos = os.path.join(CARPETA_SALIDA_GUI, SUB_DIALOGOS, f"{nombre_sub}.txt")
+        texto_bruto = (txt_guion.value or "").strip()
+
+        try:
+            if texto_bruto:
+                os.makedirs(CARPETA_GUIONES, exist_ok=True)
+                with open(os.path.join(CARPETA_GUIONES, f"{nombre_sub}.txt"), "w", encoding="utf-8") as f:
+                    f.write(texto_bruto + "\n")
+                ruta_vinetas, ruta_dialogos, vinetas_sep, _b, _v = ejecutar_separador_archivos(
+                    texto_bruto, nombre_sub
+                )
+                if not vinetas_sep:
+                    lbl_gen_estado.value = "No se detectaron líneas 'Imagen N' para separar."
+                    safe_update()
+                    return
+        except PermissionError:
+            lbl_gen_estado.value = "Sin permiso para escribir en Download/Mangas. Actívalo en Ajustes."
+            safe_update()
+            return
+
+        if not os.path.isfile(ruta_dialogos):
+            lbl_gen_estado.value = f"No existe Dialogos/{nombre_sub}.txt. Escribe o separa un guion primero."
+            safe_update()
+            return
+
+        carpeta_out = os.path.join(CARPETA_AUDIOS_BASE, nombre_sub)
+        os.makedirs(carpeta_out, exist_ok=True)
+        for viejo in os.listdir(carpeta_out):
+            if viejo.lower().endswith(".mp3"):
+                try:
+                    os.remove(os.path.join(carpeta_out, viejo))
+                except OSError:
+                    pass
+
+        tareas, p_stem, p_num = leer_tareas_desde_archivos_guardados(ruta_vinetas, ruta_dialogos, carpeta_out)
+        state["textos_por_stem"] = p_stem
+        state["textos_por_num"] = p_num
+        if not tareas:
+            lbl_gen_estado.value = f"El archivo Dialogos/{nombre_sub}.txt no tiene textos válidos."
+            safe_update()
+            return
+
+        voz = spinner_voz.value or VOCES_DISPONIBLES[0]
+        total = len(tareas)
+        state["generando"] = True
+        btn_generar.disabled = True
+        barra_progreso.value = 0.0
+        lbl_gen_estado.value = f"Generando {total} audios ({voz})..."
+        safe_update()
+
+        def _worker():
+            def _on_prog(paso, tot, ok_c, err_c):
+                def _u():
+                    barra_progreso.value = paso / max(1, tot)
+                    lbl_gen_estado.value = f"Generando {paso}/{tot} • OK:{ok_c} • Err:{err_c}"
+                ui_call(_u)
+
+            ok_c, err_c = asyncio.run(_generar_lote_mp3_concurrente(tareas, voz, _on_prog, concurrencia=3))
+            msg_ren = ""
+            if os.path.isfile(ruta_vinetas):
+                _ro, _rt, msg_ren = renombrar_audios_con_txt_vinetas(carpeta_out, ruta_vinetas)
+
+            def _fin():
+                state["generando"] = False
+                btn_generar.disabled = False
+                refrescar_nombres(seleccionar=nombre_sub)
+                lbl_gen_estado.value = f"Listo [{nombre_sub}]: {ok_c}/{total} audios" + (f" • {msg_ren}" if msg_ren else "")
+                if state["imagenes"]:
+                    coinc = buscar_carpeta_audio_coincidente(os.path.dirname(state["imagenes"][0]))
+                    if coinc and os.path.abspath(coinc) == os.path.abspath(carpeta_out):
+                        cargar_carpeta_audios(carpeta_out, notificar=True)
+            ui_call(_fin)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    # ---------- LÓGICA DE LECTURA Y MOVIMIENTO AUTOMÁTICO ----------
+    def detener_automatizacion(reset_btn=True):
+        state["auto_modo"] = False
+        state["stop_loop"].set()
+        if reset_btn:
+            btn_auto.text = "Automático: OFF"
+
+    def resolver_audio_vineta(idx):
+        if not (0 <= idx < len(state["imagenes"])):
+            return None
+        nom = os.path.basename(state["imagenes"][idx])
+        stem_raw = os.path.splitext(nom)[0].strip().lower()
+        stem_norm = normalizar_clave_stem(stem_raw)
+        num = extraer_numero_de_nombre(nom)
+        if state["modo_estricto_nombre"]:
+            ruta = state["audios_por_stem"].get(stem_raw) or state["audios_por_stem"].get(stem_norm)
+            return ruta if (ruta and os.path.isfile(ruta)) else None
+        ruta = state["audios_por_stem"].get(stem_raw) or state["audios_por_stem"].get(stem_norm)
+        if not ruta and num is not None:
+            ruta = state["audios_por_num"].get(num)
+        return ruta if (ruta and os.path.isfile(ruta)) else None
+
+    def desplazar_hacia_indice(idx):
+        if not (0 <= idx < len(state["imagenes"])):
+            return
+        state["indice_actual"] = idx
+        lbl_estado.value = f"V.{idx + 1}/{len(state['imagenes'])}"
+        try:
+            if hasattr(columna_vinetas, "scroll_to"):
+                res = columna_vinetas.scroll_to(key=f"img_{idx}", duration=0.35)
+                if asyncio.iscoroutine(res):
+                    page.run_task(lambda: res)
+        except Exception:
+            pass
+
+    def ciclo_automatico(inicio_idx):
+        detener_automatizacion(reset_btn=False)
+        ev = threading.Event()
+        state["stop_loop"] = ev
+        state["activo_id"] += 1
+        my_id = state["activo_id"]
+        state["auto_modo"] = True
+
+        def _ui_set_on():
+            btn_auto.text = "Automático: ON"
+        ui_call(_ui_set_on)
+
+        def _runner():
+            total = len(state["imagenes"])
+            for idx in range(inicio_idx, total):
+                if ev.is_set() or state["activo_id"] != my_id:
+                    break
+
+                def _ir(i=idx):
+                    desplazar_hacia_indice(i)
+                ui_call(_ir)
+
+                ruta_aud = resolver_audio_vineta(idx)
+                if ruta_aud:
+                    dur = estimar_duracion_audio(ruta_aud, idx) + state["segundos_post_audio"]
+                    def _tag_aud(i=idx, d=dur):
+                        lbl_info_vineta.value = f"Audio V.{i+1} (~{d:.1f}s)"
+                    ui_call(_tag_aud)
+                else:
+                    dur = state["segundos_sin_audio"]
+                    def _tag_sin(i=idx, d=dur):
+                        lbl_info_vineta.value = f"Sin audio V.{i+1} ({d:.1f}s)"
+                    ui_call(_tag_sin)
+
+                # Pasos de imágenes largas si aplica
+                pasos = (state["pasos_larga"] or ["abajo"]) * max(1, state["repeticiones_larga"])
+                if len(pasos) > 1:
+                    dur_paso = max(0.5, dur / len(pasos))
+                    for p in pasos:
+                        if ev.is_set() or state["activo_id"] != my_id:
+                            break
+                        def _p_lbl(paso_nom=p):
+                            lbl_info_vineta.value = f"V.{idx+1} • {ETIQUETA_PASO.get(paso_nom, paso_nom)}"
+                        ui_call(_p_lbl)
+                        restante = dur_paso
+                        while restante > 0 and not ev.is_set():
+                            while state["pausado_manual"] and not ev.is_set():
+                                time.sleep(0.1)
+                            paso_dt = min(0.1, restante)
+                            time.sleep(paso_dt)
+                            restante -= paso_dt
+                else:
+                    restante = dur
+                    while restante > 0 and not ev.is_set():
+                        while state["pausado_manual"] and not ev.is_set():
+                            time.sleep(0.1)
+                        paso_dt = min(0.1, restante)
+                        time.sleep(paso_dt)
+                        restante -= paso_dt
+
+            def _fin_ciclo():
+                if state["activo_id"] == my_id:
+                    state["auto_modo"] = False
+                    btn_auto.text = "Automático: OFF"
+                    lbl_info_vineta.value = "Fin del recorrido automático"
+            ui_call(_fin_ciclo)
+
+        threading.Thread(target=_runner, daemon=True).start()
+
+    def toggle_auto(_e=None):
+        if not state["imagenes"]:
+            lbl_info_vineta.value = "Primero carga una carpeta de imágenes"
+            safe_update()
+            return
+        if state["auto_modo"]:
+            detener_automatizacion(reset_btn=True)
+            lbl_info_vineta.value = "Automático detenido"
+            safe_update()
+        else:
+            ciclo_automatico(state["indice_actual"])
+
+    def toggle_pausa(_e=None):
+        state["pausado_manual"] = not state["pausado_manual"]
+        btn_pausar.text = "Reanudar" if state["pausado_manual"] else "Pausar"
+        lbl_info_vineta.value = "Pausado" if state["pausado_manual"] else "Reanudado"
+        safe_update()
+
+    def toggle_silenciar(_e=None):
+        state["silenciado"] = not state["silenciado"]
+        btn_silenciar.text = "Con sonido" if state["silenciado"] else "Silenciar"
+        lbl_info_vineta.value = "Silenciado" if state["silenciado"] else "Sonido activado"
+        safe_update()
+
+    def repetir_audio(_e=None):
+        if not state["imagenes"]:
+            return
+        idx = state["indice_actual"]
+        desplazar_hacia_indice(idx)
+        if state["auto_modo"]:
+            ciclo_automatico(idx)
+        else:
+            ruta_aud = resolver_audio_vineta(idx)
+            lbl_info_vineta.value = (
+                f"Repitiendo audio V.{idx+1}" if ruta_aud else f"Sin audio vinculado en V.{idx+1}"
+            )
+            safe_update()
+
+    def alternar_pantalla_completa(_e=None):
+        state["pantalla_completa"] = not state["pantalla_completa"]
+        btn_pc.text = "Salir P.C." if state["pantalla_completa"] else "P. Completa"
+        barra_superior.visible = not state["pantalla_completa"]
+        safe_update()
+
+    def alternar_ocultar(_e=None):
+        state["botones_visibles"] = not state["botones_visibles"]
+        panel_controles_lector.visible = state["botones_visibles"]
+        barra_lector_top.visible = state["botones_visibles"]
+        btn_ver_flotante.visible = not state["botones_visibles"]
+        safe_update()
+
+    def cargar_carpeta_imagenes(carpeta):
+        detener_automatizacion(reset_btn=True)
+        imgs = listar_imagenes(carpeta)
+        state["imagenes"] = imgs
+        state["dimensiones_orig"] = [leer_dimensiones_rapidas(r) for r in imgs]
+        state["indice_actual"] = 0
+        columna_vinetas.controls.clear()
 
         if not imgs:
-            lbl_estado.value = f"{nombre_carpeta}: 0 imágenes"
-            page.update()
+            lbl_estado.value = "0 imgs"
+            lbl_info_vineta.value = f"Sin imágenes en {carpeta}"
+            safe_update()
             return
 
-        for ruta_img in imgs:
-            lista_imagenes.controls.append(
+        for idx, ruta in enumerate(imgs):
+            columna_vinetas.controls.append(
                 ft.Image(
-                    src=ruta_img,
+                    key=f"img_{idx}",
+                    src=ruta,
                     fit=ft.BoxFit.FIT_WIDTH,
                 )
             )
 
-        lbl_estado.value = f"{nombre_carpeta}: {len(imgs)} imágenes"
-        page.update()
+        lbl_estado.value = f"1/{len(imgs)}"
+        lbl_info_vineta.value = f"Cargadas {len(imgs)} imágenes"
 
-    def refrescar_carpetas():
-        fila_carpetas.controls.clear()
-        carpetas, err_base = listar_carpetas_mangas()
-        if err_base:
-            lbl_estado.value = err_base
-        elif not carpetas:
-            lbl_estado.value = f"No se encontraron carpetas en {RUTA_MANGAS}"
+        nombre_carp = os.path.basename(os.path.normpath(carpeta))
+        cargar_dialogos_si_existen(nombre_carp)
+        aud_coincidente = buscar_carpeta_audio_coincidente(carpeta)
+        if aud_coincidente:
+            cargar_carpeta_audios(aud_coincidente, notificar=True)
         else:
-            for nombre in carpetas:
-                fila_carpetas.controls.append(
-                    ft.Button(
-                        content=ft.Text(nombre),
-                        on_click=lambda e, nom=nombre: cargar_carpeta(nom),
-                    )
-                )
-            if carpeta_seleccionada["nombre"] in carpetas:
-                cargar_carpeta(carpeta_seleccionada["nombre"])
-        page.update()
+            safe_update()
 
-    btn_recargar = ft.Button(
-        content=ft.Text("Recargar carpetas"),
-        on_click=lambda _e: refrescar_carpetas(),
+    def cargar_carpeta_audios(carpeta_aud, notificar=False):
+        state["carpeta_audio_actual"] = carpeta_aud
+        state["audios_por_stem"], state["audios_por_num"] = cargar_mapa_audios_por_nombre(carpeta_aud)
+        nombre_proy = os.path.basename(os.path.normpath(carpeta_aud))
+        cargar_dialogos_si_existen(nombre_proy)
+        total_aud = len(state["audios_por_num"]) or len(state["audios_por_stem"])
+        if notificar:
+            lbl_info_vineta.value = f"{len(state['imagenes'])} imgs • {total_aud} aud ({nombre_proy})"
+        safe_update()
+
+    def abrir_selector_imagenes(_e=None):
+        try:
+            subs = listar_subcarpetas_mangas(state["ruta_base"])
+        except PermissionError:
+            lbl_info_vineta.value = "Sin permiso de lectura. Actívalo en Ajustes del teléfono."
+            safe_update()
+            return
+
+        opciones = subs if subs else ["(Esta carpeta)"]
+        dd = ft.Dropdown(value=opciones[0], options=[ft.dropdown.Option(o) for o in opciones])
+
+        def _ok(_ev):
+            elegida = dd.value
+            carp = os.path.join(state["ruta_base"], elegida) if elegida != "(Esta carpeta)" else state["ruta_base"]
+            dlg.open = False
+            safe_update()
+            cargar_carpeta_imagenes(carp)
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Carpeta de imágenes"),
+            content=ft.Column(tight=True, controls=[ft.Text(state["ruta_base"], size=11), dd]),
+            actions=[
+                ft.TextButton("Cancelar", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update())),
+                ft.FilledButton("Cargar", on_click=_ok),
+            ],
+        )
+        page.overlay.append(dlg)
+        dlg.open = True
+        safe_update()
+
+    def abrir_selector_audios(_e=None):
+        carpetas = listar_carpetas_de_audios()
+        opciones = carpetas if carpetas else ["(Sin carpetas de audio)"]
+        dd = ft.Dropdown(value=opciones[0], options=[ft.dropdown.Option(o) for o in opciones])
+
+        def _ok(_ev):
+            elegida = dd.value
+            dlg.open = False
+            safe_update()
+            if elegida and not elegida.startswith("(Sin carpetas"):
+                cargar_carpeta_audios(os.path.join(CARPETA_AUDIOS_BASE, elegida), notificar=True)
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Carpeta de audios"),
+            content=ft.Column(tight=True, controls=[ft.Text(CARPETA_AUDIOS_BASE, size=11), dd]),
+            actions=[
+                ft.TextButton("Cancelar", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update())),
+                ft.FilledButton("Vincular", on_click=_ok),
+            ],
+        )
+        page.overlay.append(dlg)
+        dlg.open = True
+        safe_update()
+
+    def abrir_ajustes_comic(_e=None):
+        dd_vel = ft.Dropdown(
+            label="Deslizar cómic completo",
+            value=next((k for k, v in VEL_COMIC_PX_SEG.items() if v == state["vel_comic_px"]), "Leve"),
+            options=[ft.dropdown.Option(o) for o in OPCIONES_VEL_COMIC],
+        )
+        dd_post = ft.Dropdown(
+            label="Tras Audio (espera)",
+            value=f"{state['segundos_post_audio']}s",
+            options=[ft.dropdown.Option(o) for o in ESPERAS_POST_AUDIO],
+        )
+        dd_sin = ft.Dropdown(
+            label="Sin Audio (pausa)",
+            value=f"{state['segundos_sin_audio']}s",
+            options=[ft.dropdown.Option(o) for o in PAUSAS_SIN_AUDIO],
+        )
+        dd_enlace = ft.Dropdown(
+            label="Vínculo de audio",
+            value="Exacto" if state["modo_estricto_nombre"] else "Nº",
+            options=[ft.dropdown.Option("Nº"), ft.dropdown.Option("Exacto")],
+        )
+
+        def _guardar(_ev):
+            state["vel_comic_px"] = VEL_COMIC_PX_SEG.get(dd_vel.value, 158.0)
+            state["segundos_post_audio"] = float((dd_post.value or "1.5s").replace("s", ""))
+            state["segundos_sin_audio"] = float((dd_sin.value or "3.5s").replace("s", ""))
+            state["modo_estricto_nombre"] = dd_enlace.value == "Exacto"
+            dlg.open = False
+            safe_update()
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Ajustes cómic"),
+            content=ft.Column(tight=True, spacing=8, controls=[dd_vel, dd_post, dd_sin, dd_enlace]),
+            actions=[ft.FilledButton("Listo", on_click=_guardar)],
+        )
+        page.overlay.append(dlg)
+        dlg.open = True
+        safe_update()
+
+    def abrir_ajustes_largas(_e=None):
+        dd_vel_l = ft.Dropdown(
+            label="Deslizar imagen larga",
+            value=next((k for k, v in FACTOR_LARGA.items() if v == state["factor_larga"]), "Leve"),
+            options=[ft.dropdown.Option(o) for o in OPCIONES_VEL_LARGA],
+        )
+        dd_qa = ft.Dropdown(
+            label="Quieta arriba",
+            value=f"{state['segundos_quieta_arriba']}s",
+            options=[ft.dropdown.Option(o) for o in TIEMPOS_QUIETA],
+        )
+        dd_qc = ft.Dropdown(
+            label="Quieta centro",
+            value=f"{state['segundos_quieta_centro']}s",
+            options=[ft.dropdown.Option(o) for o in TIEMPOS_QUIETA],
+        )
+        dd_qb = ft.Dropdown(
+            label="Quieta abajo",
+            value=f"{state['segundos_quieta_abajo']}s",
+            options=[ft.dropdown.Option(o) for o in TIEMPOS_QUIETA],
+        )
+        dd_rep = ft.Dropdown(
+            label="Repeticiones",
+            value=f"{state['repeticiones_larga']}x",
+            options=[ft.dropdown.Option(o) for o in REPETICIONES_LARGA],
+        )
+        pasos_temp = list(state["pasos_larga"] or ["abajo"])
+        lbl_pasos = ft.Text(" -> ".join(ETIQUETA_PASO.get(p, p) for p in pasos_temp), size=12)
+
+        def _add_p(p):
+            if len(pasos_temp) >= 8:
+                pasos_temp.pop(0)
+            pasos_temp.append(p)
+            lbl_pasos.value = " -> ".join(ETIQUETA_PASO.get(x, x) for x in pasos_temp)
+            safe_update()
+
+        def _reset_p(_ev):
+            pasos_temp.clear()
+            pasos_temp.append("abajo")
+            lbl_pasos.value = ETIQUETA_PASO["abajo"]
+            safe_update()
+
+        def _guardar(_ev):
+            state["factor_larga"] = FACTOR_LARGA.get(dd_vel_l.value, 0.90)
+            state["segundos_quieta_arriba"] = float((dd_qa.value or "1.0s").replace("s", ""))
+            state["segundos_quieta_centro"] = float((dd_qc.value or "0.5s").replace("s", ""))
+            state["segundos_quieta_abajo"] = float((dd_qb.value or "0.5s").replace("s", ""))
+            state["repeticiones_larga"] = int((dd_rep.value or "1x").replace("x", ""))
+            state["pasos_larga"] = list(pasos_temp) if pasos_temp else ["abajo"]
+            dlg.open = False
+            safe_update()
+
+        dlg = ft.AlertDialog(
+            title=ft.Text("Ajustes imágenes largas"),
+            content=ft.Column(
+                tight=True,
+                spacing=6,
+                controls=[
+                    dd_vel_l,
+                    dd_qa,
+                    dd_qc,
+                    dd_qb,
+                    dd_rep,
+                    ft.Row([
+                        ft.Button("↓ Abajo", on_click=lambda _ev: _add_p("abajo")),
+                        ft.Button("• Centro", on_click=lambda _ev: _add_p("centro")),
+                        ft.Button("↑ Arriba", on_click=lambda _ev: _add_p("arriba")),
+                        ft.Button("Borrar", on_click=_reset_p),
+                    ], spacing=4, wrap=True),
+                    lbl_pasos,
+                ],
+            ),
+            actions=[ft.FilledButton("Listo", on_click=_guardar)],
+        )
+        page.overlay.append(dlg)
+        dlg.open = True
+        safe_update()
+
+    def abrir_guia(_e=None):
+        items = []
+        for tit, desc in GUIA_INFORMACION:
+            items.append(ft.Text(tit, weight=ft.FontWeight.BOLD, size=12))
+            items.append(ft.Text(desc, size=11))
+        dlg = ft.AlertDialog(
+            title=ft.Text("Guía / Info"),
+            content=ft.Column(scroll=ft.ScrollMode.AUTO, height=340, spacing=6, controls=items),
+            actions=[ft.TextButton("Cerrar", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update()))],
+        )
+        page.overlay.append(dlg)
+        dlg.open = True
+        safe_update()
+
+    def abrir_menu_ajustes(_e=None):
+        dlg = ft.AlertDialog(
+            title=ft.Text("Ajustes"),
+            content=ft.Column(
+                tight=True,
+                spacing=8,
+                controls=[
+                    ft.Button("Ajustes cómic", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update(), abrir_ajustes_comic())),
+                    ft.Button("Ajustes largas", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update(), abrir_ajustes_largas())),
+                    ft.Button("Guía / Info", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update(), abrir_guia())),
+                ],
+            ),
+            actions=[ft.TextButton("Cerrar", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update()))],
+        )
+        page.overlay.append(dlg)
+        dlg.open = True
+        safe_update()
+
+    # ---------- CONSTRUCCIÓN DE VISTAS ----------
+    vista_generador = ft.Column(
+        scroll=ft.ScrollMode.AUTO,
+        expand=True,
+        spacing=6,
+        controls=[
+            ft.Row([
+                ft.Text("Existentes:", size=12),
+                spinner_nombres,
+                ft.Button("Usar", on_click=lambda _ev: (
+                    setattr(txt_carpeta, "value", sanear_nombre(spinner_nombres.value)),
+                    setattr(lbl_gen_estado, "value", f"Proyecto activo: {txt_carpeta.value}"),
+                    safe_update(),
+                )),
+            ], spacing=6),
+            ft.Row([
+                ft.Text("Proyecto:", size=12),
+                txt_carpeta,
+                ft.Button("Nombrar", on_click=abrir_dialogo_nombre_proyecto),
+            ], spacing=6),
+            ft.Row([
+                ft.Text("Voz TTS:", size=12),
+                spinner_voz,
+            ], spacing=6),
+            ft.Row([
+                ft.Button("Pegar", on_click=pegar_portapapeles),
+                ft.Button("Guión .txt", on_click=abrir_explorador_guiones),
+                ft.Button("Separar", on_click=solo_separar),
+                ft.Button("Renomb.", on_click=solo_renombrar),
+                ft.Button("Tartam.", on_click=aplicar_tartamudeo),
+                ft.Button("Limpiar", on_click=limpiar_guion),
+            ], spacing=4, wrap=True),
+            txt_guion,
+            barra_progreso,
+            lbl_gen_estado,
+            btn_generar,
+        ],
     )
 
-    refrescar_carpetas()
+    btn_generar.on_click = iniciar_flujo_completo
+    btn_pausar.on_click = toggle_pausa
+    btn_silenciar.on_click = toggle_silenciar
+    btn_repetir.on_click = repetir_audio
+    btn_auto.on_click = toggle_auto
+    btn_pc.on_click = alternar_pantalla_completa
+    btn_ocultar.on_click = alternar_ocultar
+    btn_ver_flotante.on_click = alternar_ocultar
 
-    contenido = ft.Container(
+    barra_lector_top = ft.Row(
+        [
+            ft.Button("Imágenes", on_click=abrir_selector_imagenes),
+            ft.Button("Audios", on_click=abrir_selector_audios),
+            ft.Button("Ajustes", on_click=abrir_menu_ajustes),
+            lbl_estado,
+        ],
+        spacing=4,
+        wrap=True,
+    )
+
+    vista_lector = ft.Column(
         expand=True,
-        padding=8,
-        content=ft.Column(
-            expand=True,
-            spacing=8,
-            controls=[
-                btn_recargar,
-                fila_carpetas,
-                lbl_estado,
-                lista_imagenes,
-            ],
-        ),
+        spacing=4,
+        controls=[
+            barra_lector_top,
+            lbl_info_vineta,
+            ft.Row([
+                ft.Button("< Anterior", on_click=lambda _ev: (
+                    desplazar_hacia_indice(max(0, state["indice_actual"] - 1)),
+                    safe_update(),
+                )),
+                ft.Button("Siguiente >", on_click=lambda _ev: (
+                    desplazar_hacia_indice(min(max(0, len(state["imagenes"]) - 1), state["indice_actual"] + 1)),
+                    safe_update(),
+                )),
+                btn_ver_flotante,
+            ], spacing=6, wrap=True),
+            columna_vinetas,
+            panel_controles_lector,
+        ],
+    )
+
+    contenedor_tab = ft.Container(content=vista_generador, expand=True, padding=6)
+
+    def _cambiar_tab(idx_tab):
+        if idx_tab == 0:
+            if state["pantalla_completa"]:
+                alternar_pantalla_completa()
+            contenedor_tab.content = vista_generador
+        else:
+            contenedor_tab.content = vista_lector
+        safe_update()
+
+    barra_superior = ft.Row(
+        [
+            ft.FilledButton("1. Guion y Audios", on_click=lambda _ev: _cambiar_tab(0), expand=True),
+            ft.FilledButton("2. Lector Cómic", on_click=lambda _ev: _cambiar_tab(1), expand=True),
+        ],
+        spacing=6,
     )
 
     page.add(
         ft.SafeArea(
             expand=True,
-            content=contenido,
+            content=ft.Column(
+                expand=True,
+                spacing=4,
+                controls=[barra_superior, contenedor_tab],
+            ),
         )
     )
 
+    refrescar_nombres()
+    safe_update()
 
-ft.run(main)
+
+if __name__ == "__main__":
+    ft.run(main)
