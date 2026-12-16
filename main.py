@@ -3,6 +3,7 @@ import inspect
 import os
 import platform
 import re
+import shutil
 import struct
 import subprocess
 import threading
@@ -36,7 +37,7 @@ DIGITOS_VINETA = 4
 LINEAS_EN_BLANCO_SEP = 1
 
 EXTENSIONES_IMG = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
-EXTENSIONES_AUD = (".mp3", ".ogg", ".wav")
+EXTENSIONES_AUD = (".wav", ".mp3", ".ogg")
 
 VOCES_DISPONIBLES = [
     "es-MX-DaliaNeural",
@@ -46,6 +47,8 @@ VOCES_DISPONIBLES = [
     "es-AR-ElenaNeural",
     "es-CO-SalomeNeural",
 ]
+
+FORMATOS_AUDIO = ["MP3", "WAV"]
 
 OPCIONES_VEL_COMIC = [
     "Aún más lento",
@@ -63,24 +66,25 @@ PAUSAS_SIN_AUDIO = ["2.0s", "3.0s", "4.0s", "5.0s", "7.0s", "10.0s"]
 ESPERAS_POST_AUDIO = ["0.0s", "1.0s", "1.5s", "2.0s", "3.0s", "4.0s", "5.0s"]
 REPETICIONES_LARGA = ["1x", "2x", "3x"]
 
+# Escala progresiva real (cada nivel ~1.5x–1.6x más rápido que el anterior)
 VEL_COMIC_PX_SEG = {
-    "Aún más lento": 42.0,
-    "Muy lento": 72.0,
-    "Lento": 112.0,
-    "Leve": 158.0,
-    "Normal": 245.0,
-    "Rápido": 390.0,
-    "Muy rápido": 580.0,
-    "Aún más rápido": 860.0,
+    "Aún más lento": 24.0,
+    "Muy lento": 42.0,
+    "Lento": 68.0,
+    "Leve": 105.0,
+    "Normal": 160.0,
+    "Rápido": 255.0,
+    "Muy rápido": 410.0,
+    "Aún más rápido": 650.0,
 }
 
 FACTOR_LARGA = {
-    "Muy lento": 0.55,
-    "Lento": 0.75,
-    "Leve": 0.90,
+    "Muy lento": 0.45,
+    "Lento": 0.65,
+    "Leve": 0.85,
     "Normal": 1.15,
-    "Rápido": 1.55,
-    "Muy rápido": 2.10,
+    "Rápido": 1.65,
+    "Muy rápido": 2.35,
 }
 
 ETIQUETA_PASO = {
@@ -90,8 +94,7 @@ ETIQUETA_PASO = {
 }
 
 RE_ROTULO_SEP = re.compile(
-    r"^[\s>\-*#\[\(]*(?:imagen|image|img|panel|viñeta|vineta|cuadro)"
-    r"[\s._:#°ºn\-]*([0-9]{1,6})[\s.:)\]\-*_>]*$",
+    r"^\s*(?:imagen|image|img|panel|viñeta|vineta|cuadro)\s*[:#°ºn\-._]*\s*([0-9]{1,6})\s*$",
     re.IGNORECASE,
 )
 
@@ -157,6 +160,15 @@ def _set_btn_text(btn, nuevo_texto):
         pass
 
 
+def _curva_lineal():
+    try:
+        if hasattr(ft, "AnimationCurve") and hasattr(ft.AnimationCurve, "LINEAR"):
+            return ft.AnimationCurve.LINEAR
+    except Exception:
+        pass
+    return None
+
+
 # ================= UTILIDADES DE TEXTO Y ARCHIVOS =================
 def clave_natural(nombre):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", nombre or "")]
@@ -186,6 +198,25 @@ def leer_texto_seguro(ruta):
     return d.decode("utf-8", errors="replace")
 
 
+def formatear_guion_con_espacios(texto):
+    """Limpia espacios invisibles y asegura una línea en blanco antes de cada 'Imagen N'."""
+    limpio = (texto or "").replace("\xa0", " ").replace("\r\n", "\n").replace("\r", "\n")
+    lineas_out = []
+    primera_etiqueta_vista = False
+    for raw in limpio.splitlines():
+        l_strip = raw.strip()
+        if not l_strip:
+            continue
+        if RE_ROTULO_SEP.match(l_strip):
+            if primera_etiqueta_vista:
+                lineas_out.append("")
+            lineas_out.append(l_strip)
+            primera_etiqueta_vista = True
+        else:
+            lineas_out.append(l_strip)
+    return "\n".join(lineas_out).strip()
+
+
 def _limpiar_bloque_sep(buf):
     while buf and not buf[0].strip():
         buf.pop(0)
@@ -198,8 +229,11 @@ def separar_guion_en_dos_listas(texto):
     """Separa bloques de guion conservando múltiples diálogos por misma Imagen N."""
     vinetas, bloques, vacios, previo, buf = [], [], [], [], []
     conteo_img = {}
-    for linea in (texto or "").splitlines():
-        m = RE_ROTULO_SEP.match(linea)
+    texto_limpio = (texto or "").replace("\xa0", " ").replace("\r\n", "\n").replace("\r", "\n")
+
+    for linea in texto_limpio.splitlines():
+        linea_sin_esp = linea.strip()
+        m = RE_ROTULO_SEP.match(linea_sin_esp)
         if m:
             b = _limpiar_bloque_sep(buf)
             buf = []
@@ -288,6 +322,7 @@ def convertir_tartamudeo_en_texto(texto):
 
 
 def limpiar_bloque_para_tts(texto):
+    """Prepara el texto para TTS conservando intactos ¿? ¡! . , : ; … y la entonación."""
     if not texto:
         return ""
     lineas_limpias = []
@@ -370,17 +405,18 @@ def renombrar_audios_con_txt_vinetas(carpeta_audios, ruta_txt_vinetas):
     audios = sorted(
         (
             a for a in os.listdir(carpeta_audios)
-            if a.lower().endswith(".mp3") and os.path.isfile(os.path.join(carpeta_audios, a))
+            if a.lower().endswith(EXTENSIONES_AUD) and os.path.isfile(os.path.join(carpeta_audios, a))
         ),
         key=clave_natural,
     )
     if not audios:
-        return 0, 0, "No hay archivos .mp3 en la carpeta."
+        return 0, 0, "No hay archivos de audio en la carpeta."
 
-    pares = list(zip(
-        audios,
-        [f"{sanear_nombre(n)}.mp3" for n in nombres_destino],
-    ))
+    pares = []
+    for viejo, nuevo_stem in zip(audios, nombres_destino):
+        ext = os.path.splitext(viejo)[1].lower()
+        pares.append((viejo, f"{sanear_nombre(nuevo_stem)}{ext}"))
+
     temporales, ok = [], 0
     for idx, (viejo, nuevo) in enumerate(pares):
         ruta_vieja = os.path.join(carpeta_audios, viejo)
@@ -641,15 +677,39 @@ def cargar_mapa_audios_por_nombre(carpeta_audio):
     return por_stem, por_lista_num
 
 
-async def _generar_lote_mp3_concurrente(tareas, voz, on_progreso, concurrencia=3):
+def _convertir_mp3_a_wav_si_disponible(ruta_mp3):
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return False, ruta_mp3
+    ruta_wav = os.path.splitext(ruta_mp3)[0] + ".wav"
+    try:
+        res = subprocess.run(
+            [ffmpeg_bin, "-y", "-i", ruta_mp3, "-ar", "44100", "-ac", "1", ruta_wav],
+            capture_output=True,
+            timeout=25,
+        )
+        if res.returncode == 0 and os.path.exists(ruta_wav) and os.path.getsize(ruta_wav) > 0:
+            try:
+                os.remove(ruta_mp3)
+            except OSError:
+                pass
+            return True, ruta_wav
+    except Exception:
+        pass
+    return False, ruta_mp3
+
+
+async def _generar_lote_mp3_concurrente(tareas, voz, formato_salida, on_progreso, concurrencia=3):
     semaforo = asyncio.Semaphore(concurrencia)
     total = len(tareas)
-    estado = {"paso": 0, "ok": 0, "err": 0}
+    estado = {"paso": 0, "ok": 0, "err": 0, "wav_ok": 0, "wav_fallback": 0}
     lock = asyncio.Lock()
+    quiere_wav = str(formato_salida).upper() == "WAV"
 
     async def _procesar_uno(item):
         num_img, nombre_mp3, ruta_mp3, texto_tts = item
         exito = False
+        conv_wav = False
         async with semaforo:
             for intento in range(2):
                 try:
@@ -657,6 +717,9 @@ async def _generar_lote_mp3_concurrente(tareas, voz, on_progreso, concurrencia=3
                     await comunicador.save(ruta_mp3)
                     if os.path.exists(ruta_mp3) and os.path.getsize(ruta_mp3) > 0:
                         exito = True
+                        if quiere_wav:
+                            ok_w, _r_final = _convertir_mp3_a_wav_si_disponible(ruta_mp3)
+                            conv_wav = ok_w
                         break
                 except Exception as e:
                     if intento == 1:
@@ -667,12 +730,17 @@ async def _generar_lote_mp3_concurrente(tareas, voz, on_progreso, concurrencia=3
             estado["paso"] += 1
             if exito:
                 estado["ok"] += 1
+                if quiere_wav:
+                    if conv_wav:
+                        estado["wav_ok"] += 1
+                    else:
+                        estado["wav_fallback"] += 1
             else:
                 estado["err"] += 1
             on_progreso(estado["paso"], total, estado["ok"], estado["err"])
 
     await asyncio.gather(*(_procesar_uno(t) for t in tareas))
-    return estado["ok"], estado["err"]
+    return estado["ok"], estado["err"], estado["wav_ok"], estado["wav_fallback"]
 
 
 # ================= APLICACIÓN PRINCIPAL =================
@@ -714,6 +782,7 @@ def main(page: ft.Page):
         "segundos_post_audio": 1.5,
         "pasos_larga": ["abajo"],
         "repeticiones_larga": 1,
+        "formato_audio": "MP3",
         "stop_loop": threading.Event(),
         "activo_id": 0,
     }
@@ -814,30 +883,18 @@ def main(page: ft.Page):
                 break
         return max(0, min(total - 1, elegido))
 
-    def _fijar_scroll_directo(off_px):
+    def _limitar_offset(off_px):
         total_h = sum(state["alturas_imgs"]) if state["alturas_imgs"] else 0.0
         max_off = max(0.0, total_h - alto_util_pantalla())
-        off = max(0.0, min(max_off, float(off_px)))
-        state["offset_actual_px"] = off
-        try:
-            if hasattr(columna_vinetas, "scroll_to"):
-                res = columna_vinetas.scroll_to(offset=off, duration=0)
-                run_coro_seguro(res)
-        except Exception:
-            pass
+        return max(0.0, min(max_off, float(off_px)))
 
-    def aplicar_offset_scroll(nuevo_offset_px, actualizar_ui=True):
-        _fijar_scroll_directo(nuevo_offset_px)
-        if actualizar_ui:
-            safe_update()
-
-    def reproducir_audio_archivo(ruta_mp3):
-        if not ruta_mp3 or not os.path.isfile(ruta_mp3):
+    def reproducir_audio_archivo(ruta_aud):
+        if not ruta_aud or not os.path.isfile(ruta_aud):
             return
         if audio_player is None:
             return
         try:
-            audio_player.src = ruta_mp3
+            audio_player.src = ruta_aud
             audio_player.volume = 0.0 if state["silenciado"] else 1.0
             if hasattr(audio_player, "play"):
                 res = audio_player.play()
@@ -873,7 +930,6 @@ def main(page: ft.Page):
             pass
 
     def resolver_audios_vineta(idx):
-        """Devuelve una lista ordenada de rutas .mp3 correspondientes a la imagen idx."""
         if not (0 <= idx < len(state["imagenes"])):
             return []
         nom = os.path.basename(state["imagenes"][idx])
@@ -893,13 +949,14 @@ def main(page: ft.Page):
         ruta = state["audios_por_stem"].get(stem_raw) or state["audios_por_stem"].get(stem_norm)
         return [ruta] if (ruta and os.path.isfile(ruta)) else []
 
-    def duracion_para_audios(rutas_mp3, idx):
-        if rutas_mp3:
+    def duracion_para_audios(rutas_aud, idx):
+        if rutas_aud:
             total_s = 0.0
-            for r_mp3 in rutas_mp3:
+            for r_aud in rutas_aud:
                 try:
-                    tam = os.path.getsize(r_mp3)
-                    total_s += max(1.6, min(28.0, tam / 14000.0))
+                    tam = os.path.getsize(r_aud)
+                    divisor = 88200.0 if r_aud.lower().endswith(".wav") else 14000.0
+                    total_s += max(1.6, min(28.0, tam / divisor))
                 except Exception:
                     total_s += 2.2
             return total_s
@@ -931,9 +988,16 @@ def main(page: ft.Page):
         expand=True,
         text_size=12,
     )
+    spinner_formato = ft.Dropdown(
+        value="MP3",
+        options=[ft.dropdown.Option(f) for f in FORMATOS_AUDIO],
+        width=92,
+        text_size=12,
+        on_change=lambda e: state.__setitem__("formato_audio", e.control.value or "MP3"),
+    )
     txt_guion = ft.TextField(
         value="",
-        hint_text="Pega o escribe aquí tu guion con 'Imagen 1', 'Imagen 3'... Se guarda como .txt, separa en 2 TXT y genera audios con edge-tts.",
+        hint_text="Pega o escribe aquí tu guion con 'Imagen 1', 'Imagen 2'... Conserva ¿? ¡! y genera audios.",
         multiline=True,
         min_lines=6,
         max_lines=10,
@@ -1109,7 +1173,7 @@ def main(page: ft.Page):
             safe_update()
             return
         try:
-            contenido = leer_texto_seguro(ruta_archivo)
+            contenido = formatear_guion_con_espacios(leer_texto_seguro(ruta_archivo))
             txt_guion.value = contenido
             vinetas, _b, _v, _p = separar_guion_en_dos_listas(contenido)
             state["lista_etiquetas_guion"] = vinetas
@@ -1236,48 +1300,44 @@ def main(page: ft.Page):
     def pegar_portapapeles(_e=None):
         def _aplicar_texto(texto_str):
             if texto_str and str(texto_str).strip():
-                limpio = str(texto_str)
-                txt_guion.value = limpio
-                vinetas, _b, _v, _p = separar_guion_en_dos_listas(limpio)
+                formateado = formatear_guion_con_espacios(str(texto_str))
+                txt_guion.value = formateado
+                vinetas, _b, _v, _p = separar_guion_en_dos_listas(formateado)
                 state["lista_etiquetas_guion"] = vinetas
-                try:
-                    ruta_g = guardar_guion_txt(limpio, txt_carpeta.value)
-                    lbl_gen_estado.value = f"Pegado ({len(vinetas)} viñetas) -> {os.path.basename(ruta_g)}"
-                except Exception:
-                    lbl_gen_estado.value = f"Pegado ({len(vinetas)} viñetas)"
+                lbl_gen_estado.value = f"Pegado ({len(vinetas)} bloques detectados)"
                 safe_update()
                 return True
             return False
 
-        try:
+        async def _leer_clipboard_async():
+            if hasattr(ft, "Clipboard"):
+                try:
+                    cb = ft.Clipboard()
+                    if hasattr(cb, "get"):
+                        val = cb.get()
+                        if inspect.iscoroutine(val):
+                            val = await val
+                        if _aplicar_texto(val):
+                            return
+                except Exception:
+                    pass
             if hasattr(page, "get_clipboard"):
-                res = page.get_clipboard()
-                if inspect.iscoroutine(res):
-                    async def _wrapper_clip():
-                        try:
-                            val = await res
-                            if _aplicar_texto(val):
-                                return
-                        except Exception:
-                            pass
-                        lbl_gen_estado.value = "Mantén presionado el cuadro y toca Pegar."
-                        safe_update()
+                try:
+                    val = page.get_clipboard()
+                    if inspect.iscoroutine(val):
+                        val = await val
+                    if _aplicar_texto(val):
+                        return
+                except Exception:
+                    pass
+            lbl_gen_estado.value = "Portapapeles vacío o no accesible desde el botón."
+            safe_update()
 
-                    page.run_task(_wrapper_clip)
-                    return
-                if _aplicar_texto(res):
-                    return
-        except Exception:
-            pass
-
-        try:
-            if hasattr(txt_guion, "focus"):
-                res_f = txt_guion.focus()
-                run_coro_seguro(res_f)
-        except Exception:
-            pass
-        lbl_gen_estado.value = "Mantén presionado el cuadro y toca Pegar."
-        safe_update()
+        if hasattr(page, "run_task"):
+            page.run_task(_leer_clipboard_async)
+        else:
+            lbl_gen_estado.value = "Mantén presionado el cuadro y toca Pegar."
+            safe_update()
 
     def aplicar_tartamudeo(_e=None):
         actual = txt_guion.value or ""
@@ -1289,11 +1349,13 @@ def main(page: ft.Page):
         safe_update()
 
     def solo_separar(_e=None):
-        texto = (txt_guion.value or "").strip()
-        if not texto:
+        texto_raw = (txt_guion.value or "").strip()
+        if not texto_raw:
             lbl_gen_estado.value = "Pega o carga un guion antes de separar"
             safe_update()
             return
+        texto = formatear_guion_con_espacios(texto_raw)
+        txt_guion.value = texto
         nombre_proy = sanear_nombre(txt_carpeta.value)
         txt_carpeta.value = nombre_proy
         try:
@@ -1338,7 +1400,9 @@ def main(page: ft.Page):
         txt_carpeta.value = nombre_sub
         ruta_vinetas = os.path.join(CARPETA_SALIDA_GUI, SUB_VINETAS, f"{nombre_sub}.txt")
         ruta_dialogos = os.path.join(CARPETA_SALIDA_GUI, SUB_DIALOGOS, f"{nombre_sub}.txt")
-        texto_bruto = (txt_guion.value or "").strip()
+        texto_bruto = formatear_guion_con_espacios(txt_guion.value or "")
+        if texto_bruto:
+            txt_guion.value = texto_bruto
 
         try:
             if texto_bruto:
@@ -1363,7 +1427,7 @@ def main(page: ft.Page):
         carpeta_out = os.path.join(CARPETA_AUDIOS_BASE, nombre_sub)
         os.makedirs(carpeta_out, exist_ok=True)
         for viejo in os.listdir(carpeta_out):
-            if viejo.lower().endswith(".mp3"):
+            if viejo.lower().endswith(EXTENSIONES_AUD):
                 try:
                     os.remove(os.path.join(carpeta_out, viejo))
                 except OSError:
@@ -1378,11 +1442,12 @@ def main(page: ft.Page):
             return
 
         voz = spinner_voz.value or VOCES_DISPONIBLES[0]
+        formato_sel = spinner_formato.value or state["formato_audio"] or "MP3"
         total = len(tareas)
         state["generando"] = True
         btn_generar.disabled = True
         barra_progreso.value = 0.0
-        lbl_gen_estado.value = f"Generando {total} audios ({voz})..."
+        lbl_gen_estado.value = f"Generando {total} audios ({voz} / {formato_sel})..."
         safe_update()
 
         def _worker():
@@ -1393,7 +1458,9 @@ def main(page: ft.Page):
 
                 ui_call(_u)
 
-            ok_c, err_c = asyncio.run(_generar_lote_mp3_concurrente(tareas, voz, _on_prog, concurrencia=3))
+            ok_c, err_c, wav_ok, wav_fb = asyncio.run(
+                _generar_lote_mp3_concurrente(tareas, voz, formato_sel, _on_prog, concurrencia=3)
+            )
             msg_ren = ""
             if os.path.isfile(ruta_vinetas):
                 _ro, _rt, msg_ren = renombrar_audios_con_txt_vinetas(carpeta_out, ruta_vinetas)
@@ -1402,7 +1469,13 @@ def main(page: ft.Page):
                 state["generando"] = False
                 btn_generar.disabled = False
                 refrescar_nombres(seleccionar=nombre_sub)
-                lbl_gen_estado.value = f"Listo [{nombre_sub}]: {ok_c}/{total} audios" + (
+                extra_fmt = ""
+                if formato_sel == "WAV":
+                    if wav_ok > 0:
+                        extra_fmt = f" • WAV:{wav_ok}"
+                    elif wav_fb > 0:
+                        extra_fmt = " • (sin ffmpeg, guardado en MP3)"
+                lbl_gen_estado.value = f"Listo [{nombre_sub}]: {ok_c}/{total} audios{extra_fmt}" + (
                     f" • {msg_ren}" if msg_ren else ""
                 )
                 if state["imagenes"]:
@@ -1414,60 +1487,52 @@ def main(page: ft.Page):
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    # ---------- AUDIO + SCROLL SUAVE + MODO AUTOMÁTICO ----------
+    # ---------- AUDIO + SCROLL NATIVO CONTINUO (SIN VIBRACIÓN) ----------
     def detener_automatizacion(reset_btn=True):
         state["auto_modo"] = False
         state["stop_loop"].set()
         if reset_btn:
             _set_btn_text(btn_auto, "Auto: OFF")
 
-    def _limitar_offset(off_px):
-        total_h = sum(state["alturas_imgs"]) if state["alturas_imgs"] else 0.0
-        max_off = max(0.0, total_h - alto_util_pantalla())
-        return max(0.0, min(max_off, float(off_px)))
-
-    async def _deslizar_suave_async(destino_px, velocidad_px_seg, ev):
-        actual = float(state["offset_actual_px"])
-        objetivo = _limitar_offset(destino_px)
-        diff = objetivo - actual
-        if abs(diff) < 1.0:
-            state["offset_actual_px"] = objetivo
+    async def _deslizar_nativo_async(destino_px, velocidad_px_seg, ev):
+        """Usa UN solo scroll_to nativo continuo con curva lineal para evitar vibración."""
+        inicio_px = float(state["offset_actual_px"])
+        objetivo_px = _limitar_offset(destino_px)
+        distancia = abs(objetivo_px - inicio_px)
+        if distancia < 2.0:
+            state["offset_actual_px"] = objetivo_px
             return
 
-        vel = max(35.0, float(velocidad_px_seg))
-        dt = 0.016
-        paso_max = vel * dt
-        pos = actual
+        vel = max(20.0, float(velocidad_px_seg))
+        duracion_seg = max(0.08, distancia / vel)
+        duracion_ms = int(round(duracion_seg * 1000))
+        curva = _curva_lineal()
 
+        try:
+            if hasattr(columna_vinetas, "scroll_to"):
+                if curva is not None:
+                    res = columna_vinetas.scroll_to(offset=objetivo_px, duration=duracion_ms, curve=curva)
+                else:
+                    res = columna_vinetas.scroll_to(offset=objetivo_px, duration=duracion_ms)
+                if inspect.iscoroutine(res):
+                    await res
+        except Exception:
+            pass
+
+        t_ini = time.monotonic()
         while not ev.is_set():
             while state["pausado_manual"] and not ev.is_set():
+                t_ini += 0.05
                 await asyncio.sleep(0.05)
             if ev.is_set():
                 break
-
-            restante = objetivo - pos
-            if abs(restante) <= paso_max:
-                pos = objetivo
-                state["offset_actual_px"] = pos
-                try:
-                    if hasattr(columna_vinetas, "scroll_to"):
-                        res = columna_vinetas.scroll_to(offset=pos, duration=0)
-                        if inspect.iscoroutine(res):
-                            await res
-                except Exception:
-                    pass
+            transcurrido = time.monotonic() - t_ini
+            if transcurrido >= duracion_seg:
+                state["offset_actual_px"] = objetivo_px
                 break
-
-            pos += paso_max if restante > 0 else -paso_max
-            state["offset_actual_px"] = pos
-            try:
-                if hasattr(columna_vinetas, "scroll_to"):
-                    res = columna_vinetas.scroll_to(offset=pos, duration=0)
-                    if inspect.iscoroutine(res):
-                        await res
-            except Exception:
-                pass
-            await asyncio.sleep(dt)
+            progreso = transcurrido / duracion_seg
+            state["offset_actual_px"] = inicio_px + (objetivo_px - inicio_px) * progreso
+            await asyncio.sleep(0.04)
 
     async def _esperar_async(segundos, ev):
         restante = max(0.0, float(segundos))
@@ -1588,13 +1653,14 @@ def main(page: ft.Page):
                     safe_update()
 
                     if rutas_aud:
-                        for r_mp3 in rutas_aud:
+                        for r_aud in rutas_aud:
                             if ev.is_set() or state["activo_id"] != my_id:
                                 break
                             detener_audio()
-                            reproducir_audio_archivo(r_mp3)
+                            reproducir_audio_archivo(r_aud)
                             try:
-                                dur_uno = max(1.5, min(28.0, os.path.getsize(r_mp3) / 14000.0))
+                                divisor = 88200.0 if r_aud.lower().endswith(".wav") else 14000.0
+                                dur_uno = max(1.5, min(28.0, os.path.getsize(r_aud) / divisor))
                             except Exception:
                                 dur_uno = 2.2
                             await _esperar_async(dur_uno, ev)
@@ -1608,18 +1674,18 @@ def main(page: ft.Page):
                         if ev.is_set() or state["activo_id"] != my_id:
                             break
                         pasos = _secuencia_movimientos_larga()
-                        vel_larga_px = max(45.0, state["vel_comic_px"] * state["factor_larga"])
                         for p in pasos:
                             if ev.is_set() or state["activo_id"] != my_id:
                                 break
+                            vel_larga_px = max(25.0, state["vel_comic_px"] * state["factor_larga"])
                             if p == "abajo":
-                                await _deslizar_suave_async(top_img + exceso_px, vel_larga_px, ev)
+                                await _deslizar_nativo_async(top_img + exceso_px, vel_larga_px, ev)
                                 await _esperar_async(state["segundos_quieta_abajo"], ev)
                             elif p == "centro":
-                                await _deslizar_suave_async(top_img + (exceso_px * 0.5), vel_larga_px, ev)
+                                await _deslizar_nativo_async(top_img + (exceso_px * 0.5), vel_larga_px, ev)
                                 await _esperar_async(state["segundos_quieta_centro"], ev)
                             else:
-                                await _deslizar_suave_async(top_img, vel_larga_px, ev)
+                                await _deslizar_nativo_async(top_img, vel_larga_px, ev)
                                 await _esperar_async(state["segundos_quieta_arriba"], ev)
 
                         if state["segundos_post_audio"] > 0.0 and not ev.is_set():
@@ -1640,7 +1706,7 @@ def main(page: ft.Page):
                             if sig_idx < len(state["posiciones_y_top"])
                             else top_img + alto_img
                         )
-                        await _deslizar_suave_async(sig_top, max(80.0, state["vel_comic_px"]), ev)
+                        await _deslizar_nativo_async(sig_top, state["vel_comic_px"], ev)
                         state["indice_actual"] = sig_idx
                         lbl_estado.value = f"{sig_idx + 1}/{total}"
                         safe_update()
@@ -1855,12 +1921,16 @@ def main(page: ft.Page):
         )
 
         def _guardar(_ev):
-            state["vel_comic_px"] = VEL_COMIC_PX_SEG.get(dd_vel.value, 158.0)
+            state["vel_comic_px"] = VEL_COMIC_PX_SEG.get(dd_vel.value, 105.0)
             state["segundos_post_audio"] = float((dd_post.value or "1.5s").replace("s", ""))
             state["segundos_sin_audio"] = float((dd_sin.value or "3.5s").replace("s", ""))
             state["modo_estricto_nombre"] = dd_enlace.value == "Exacto"
             dlg.open = False
-            safe_update()
+            if state["auto_modo"] and state["imagenes"]:
+                ciclo_automatico(state["indice_actual"])
+            else:
+                lbl_info_vineta.value = f"Velocidad aplicada: {dd_vel.value}"
+                safe_update()
 
         dlg = ft.AlertDialog(
             title=ft.Text("Ajustes todo el cómic"),
@@ -1914,14 +1984,18 @@ def main(page: ft.Page):
             safe_update()
 
         def _guardar(_ev):
-            state["factor_larga"] = FACTOR_LARGA.get(dd_vel_l.value, 0.90)
+            state["factor_larga"] = FACTOR_LARGA.get(dd_vel_l.value, 0.85)
             state["segundos_quieta_arriba"] = float((dd_qa.value or "1.0s").replace("s", ""))
             state["segundos_quieta_centro"] = float((dd_qc.value or "0.5s").replace("s", ""))
             state["segundos_quieta_abajo"] = float((dd_qb.value or "0.5s").replace("s", ""))
             state["repeticiones_larga"] = int((dd_rep.value or "1x").replace("x", ""))
             state["pasos_larga"] = list(pasos_temp) if pasos_temp else ["abajo"]
             dlg.open = False
-            safe_update()
+            if state["auto_modo"] and state["imagenes"]:
+                ciclo_automatico(state["indice_actual"])
+            else:
+                lbl_info_vineta.value = f"Ajustes largas aplicados ({dd_vel_l.value})"
+                safe_update()
 
         dlg = ft.AlertDialog(
             title=ft.Text("Ajustes imágenes largas"),
@@ -1990,6 +2064,7 @@ def main(page: ft.Page):
             ft.Row([
                 ft.Text("Voz TTS:", size=12),
                 spinner_voz,
+                spinner_formato,
             ], spacing=6),
             ft.Row([
                 ft.Button("Pegar", on_click=pegar_portapapeles),
