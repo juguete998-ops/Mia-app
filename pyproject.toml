@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Lector de cómics y mangas en Android"
 dependencies = [
     "flet",
+    "flet-audio",
     "edge-tts",
 ]
 
