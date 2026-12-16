@@ -85,26 +85,7 @@ RE_ROTULO_SEP = re.compile(
     re.IGNORECASE,
 )
 
-GUIA_INFORMACION = [
-    (
-        "1. Permiso de archivos en Android",
-        "Si no aparece el cuadro de permiso al abrir, ve a Ajustes del teléfono > Aplicaciones > tu app > "
-        "Permisos y activa 'Acceso a todos los archivos' (o Archivos y multimedia). Luego toca Recargar.",
-    ),
-    (
-        "2. Guardar y cargar guiones .txt",
-        "Al separar o generar audios, el texto también se guarda en /storage/emulated/0/Download/Mangas/guiones/<proyecto>.txt "
-        "para que luego puedas abrirlo desde 'Guión .txt' y generar con otra voz.",
-    ),
-    (
-        "3. Lector, Automático y Pantalla Completa",
-        "Usa '< Anterior' y 'Siguiente >' para moverte entre viñetas, 'Automático: ON/OFF' para avanzar solo, "
-        "'P. Completa' para ocultar barras y '1. Guion y Audios' para volver cuando quieras.",
-    ),
-]
 
-
-# ================= FUNCIONES AUXILIARES =================
 def clave_natural(nombre):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", nombre or "")]
 
@@ -182,7 +163,7 @@ def guardar_lista_txt(ruta, elementos):
         os.fsync(f.fileno())
 
 
-def guardar_guion_txt_respaldo(texto_guion, nombre_proyecto):
+def guardar_guion_txt(texto_guion, nombre_proyecto):
     nombre_limpio = sanear_nombre(nombre_proyecto)
     os.makedirs(CARPETA_GUIONES, exist_ok=True)
     ruta_guion = os.path.join(CARPETA_GUIONES, f"{nombre_limpio}.txt")
@@ -585,7 +566,6 @@ async def _generar_lote_mp3_concurrente(tareas, voz, on_progreso, concurrencia=3
     return estado["ok"], estado["err"]
 
 
-# ================= APLICACIÓN FLET =================
 def main(page: ft.Page):
     page.title = "Cómic Studio Unificado"
     page.bgcolor = ft.Colors.BLACK
@@ -598,6 +578,9 @@ def main(page: ft.Page):
         "ruta_base": RUTA_MANGAS if os.path.isdir(RUTA_MANGAS) else MEMORIA_INTERNA,
         "imagenes": [],
         "dimensiones_orig": [],
+        "alturas_imgs": [],
+        "posiciones_y_top": [],
+        "offset_actual_px": 0.0,
         "audios_por_stem": {},
         "audios_por_num": {},
         "textos_por_stem": {},
@@ -648,7 +631,43 @@ def main(page: ft.Page):
         except Exception:
             _run()
 
-    def estimar_duracion_audio(ruta_mp3, idx):
+    def ancho_util_pantalla():
+        w = getattr(page, "width", None) or 390
+        return max(320.0, float(w) - 12.0)
+
+    def alto_util_pantalla():
+        h = getattr(page, "height", None) or 760
+        return max(240.0, float(h) - 140.0)
+
+    def recalcular_alturas_y_posiciones():
+        ancho = ancho_util_pantalla()
+        alturas, posiciones, acum = [], [], 0.0
+        for idx, _r in enumerate(state["imagenes"]):
+            w_o, h_o = state["dimensiones_orig"][idx] if idx < len(state["dimensiones_orig"]) else (None, None)
+            if w_o and h_o and w_o > 0:
+                h_px = max(80.0, ancho * (h_o / float(w_o)))
+            else:
+                h_px = max(120.0, ancho * 1.45)
+            alturas.append(h_px)
+            posiciones.append(acum)
+            acum += h_px
+        state["alturas_imgs"] = alturas
+        state["posiciones_y_top"] = posiciones
+
+    def aplicar_offset_scroll(nuevo_offset_px):
+        total_h = sum(state["alturas_imgs"]) if state["alturas_imgs"] else 0.0
+        max_off = max(0.0, total_h - alto_util_pantalla())
+        off = max(0.0, min(max_off, float(nuevo_offset_px)))
+        state["offset_actual_px"] = off
+        try:
+            if hasattr(columna_vinetas, "scroll_to"):
+                res = columna_vinetas.scroll_to(offset=off, duration=0)
+                if asyncio.iscoroutine(res):
+                    page.run_task(lambda: res)
+        except Exception:
+            pass
+
+    def duracion_para_vineta(ruta_mp3, idx):
         texto = ""
         if 0 <= idx < len(state["imagenes"]):
             base = os.path.splitext(os.path.basename(state["imagenes"][idx]))[0].strip().lower()
@@ -659,16 +678,17 @@ def main(page: ft.Page):
                 texto = state["textos_por_num"].get(num, "")
         if texto:
             palabras = max(1, len(texto.split()))
-            return max(1.5, min(25.0, palabras / 2.6))
-        try:
-            if ruta_mp3 and os.path.isfile(ruta_mp3):
+            # Ritmo de lectura natural en voz alta + margen para diálogos largos
+            return max(2.2, min(35.0, palabras / 2.3))
+        if ruta_mp3 and os.path.isfile(ruta_mp3):
+            try:
                 tam = os.path.getsize(ruta_mp3)
-                return max(1.5, min(25.0, tam / 16000.0))
-        except Exception:
-            pass
-        return 2.5
+                return max(2.0, min(30.0, tam / 14000.0))
+            except Exception:
+                pass
+        return state["segundos_sin_audio"]
 
-    # ---------- CONTROLES VISTA 1: GUION Y AUDIOS ----------
+    # ---------- CONTROLES VISTA 1 ----------
     spinner_nombres = ft.Dropdown(
         value="comic_cap_1",
         options=[ft.dropdown.Option("comic_cap_1")],
@@ -684,7 +704,7 @@ def main(page: ft.Page):
     )
     txt_guion = ft.TextField(
         value="",
-        hint_text="Pega o escribe aquí tu guion con 'Imagen 1', 'Imagen 3'... Se guardará como .txt, separará en 2 TXT y generará audios con edge-tts.",
+        hint_text="Pega o escribe aquí tu guion con 'Imagen 1', 'Imagen 3'... Se guarda como .txt, separa en 2 TXT y genera audios con edge-tts.",
         multiline=True,
         min_lines=6,
         max_lines=10,
@@ -693,7 +713,7 @@ def main(page: ft.Page):
     )
     barra_progreso = ft.ProgressBar(value=0, height=10)
     lbl_gen_estado = ft.Text(
-        "Listo" if HAS_EDGE_TTS else "edge-tts no instalado (añádelo a pyproject.toml)",
+        "Listo" if HAS_EDGE_TTS else "edge-tts no instalado en este entorno",
         color=ft.Colors.WHITE,
         size=12,
     )
@@ -703,7 +723,7 @@ def main(page: ft.Page):
         color=ft.Colors.WHITE,
     )
 
-    # ---------- CONTROLES VISTA 2: LECTOR ----------
+    # ---------- CONTROLES VISTA 2 ----------
     columna_vinetas = ft.Column(
         scroll=ft.ScrollMode.AUTO,
         expand=True,
@@ -894,13 +914,13 @@ def main(page: ft.Page):
                 vinetas, _b, _v, _p = separar_guion_en_dos_listas(texto_str)
                 state["lista_etiquetas_guion"] = vinetas
                 try:
-                    ruta_g = guardar_guion_txt_respaldo(texto_str, txt_carpeta.value)
+                    ruta_g = guardar_guion_txt(texto_str, txt_carpeta.value)
                     lbl_gen_estado.value = f"Pegado ({len(vinetas)} viñetas) y guardado en {os.path.basename(ruta_g)}"
                 except Exception:
                     lbl_gen_estado.value = f"Pegado ({len(vinetas)} viñetas)"
                 safe_update()
             else:
-                lbl_gen_estado.value = "Portapapeles vacío: mantén presionado el cuadro y toca Pegar."
+                lbl_gen_estado.value = "Portapapeles vacío: mantén presionado el recuadro y toca Pegar."
                 safe_update()
 
         try:
@@ -918,7 +938,7 @@ def main(page: ft.Page):
         except Exception:
             pass
 
-        lbl_gen_estado.value = "Toca el cuadro de texto y usa Pegar del teclado en Android."
+        lbl_gen_estado.value = "Mantén presionado el recuadro del guion y toca Pegar."
         safe_update()
 
     def aplicar_tartamudeo(_e=None):
@@ -939,7 +959,7 @@ def main(page: ft.Page):
         nombre_proy = sanear_nombre(txt_carpeta.value)
         txt_carpeta.value = nombre_proy
         try:
-            guardar_guion_txt_respaldo(texto, nombre_proy)
+            guardar_guion_txt(texto, nombre_proy)
             _rv, _rd, vinetas, bloques, vacios = ejecutar_separador_archivos(texto, nombre_proy)
         except PermissionError:
             lbl_gen_estado.value = "Sin permiso de archivos. Activa 'Acceso a todos los archivos' en Ajustes."
@@ -972,7 +992,7 @@ def main(page: ft.Page):
         if state["generando"]:
             return
         if not HAS_EDGE_TTS:
-            lbl_gen_estado.value = "Falta edge-tts en pyproject.toml"
+            lbl_gen_estado.value = "Falta edge-tts en este entorno"
             safe_update()
             return
 
@@ -984,7 +1004,7 @@ def main(page: ft.Page):
 
         try:
             if texto_bruto:
-                guardar_guion_txt_respaldo(texto_bruto, nombre_sub)
+                guardar_guion_txt(texto_bruto, nombre_sub)
                 ruta_vinetas, ruta_dialogos, vinetas_sep, _b, _v = ejecutar_separador_archivos(
                     texto_bruto, nombre_sub
                 )
@@ -1056,7 +1076,7 @@ def main(page: ft.Page):
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    # ---------- LÓGICA DE LECTURA Y MOVIMIENTO AUTOMÁTICO ----------
+    # ---------- DESPLAZAMIENTO POR PÍXELES Y MODO AUTOMÁTICO ----------
     def detener_automatizacion(reset_btn=True):
         state["auto_modo"] = False
         state["stop_loop"].set()
@@ -1078,20 +1098,49 @@ def main(page: ft.Page):
             ruta = state["audios_por_num"].get(num)
         return ruta if (ruta and os.path.isfile(ruta)) else None
 
-    def desplazar_hacia_indice(idx):
+    def esperar_con_pausa(segundos, ev):
+        restante = max(0.0, float(segundos))
+        while restante > 0.0 and not ev.is_set():
+            while state["pausado_manual"] and not ev.is_set():
+                time.sleep(0.1)
+            dt = min(0.08, restante)
+            time.sleep(dt)
+            restante -= dt
+
+    def deslizar_suave_px(destino_px, velocidad_px_seg, ev):
+        actual = state["offset_actual_px"]
+        diff = float(destino_px) - actual
+        if abs(diff) < 2.0:
+            ui_call(lambda: aplicar_offset_scroll(destino_px))
+            return
+        vel = max(35.0, float(velocidad_px_seg))
+        dt = 0.05
+        paso = vel * dt
+        while not ev.is_set():
+            while state["pausado_manual"] and not ev.is_set():
+                time.sleep(0.1)
+            actual = state["offset_actual_px"]
+            restante_diff = float(destino_px) - actual
+            if abs(restante_diff) <= paso:
+                ui_call(lambda: aplicar_offset_scroll(destino_px))
+                break
+            nuevo = actual + (paso if restante_diff > 0 else -paso)
+            ui_call(lambda val=nuevo: aplicar_offset_scroll(val))
+            time.sleep(dt)
+
+    def ir_a_vineta_manual(idx):
         total = len(state["imagenes"])
         if total == 0:
             return
         idx = max(0, min(total - 1, idx))
         state["indice_actual"] = idx
+        top_px = state["posiciones_y_top"][idx] if idx < len(state["posiciones_y_top"]) else 0.0
         lbl_estado.value = f"V.{idx + 1}/{total}"
-        try:
-            if hasattr(columna_vinetas, "scroll_to"):
-                res = columna_vinetas.scroll_to(key=f"img_{idx}", duration=0.25)
-                if asyncio.iscoroutine(res):
-                    page.run_task(lambda: res)
-        except Exception:
-            pass
+        ruta_aud = resolver_audio_vineta(idx)
+        lbl_info_vineta.value = (
+            f"V.{idx + 1}: {os.path.basename(ruta_aud)}" if ruta_aud else f"V.{idx + 1} (sin audio)"
+        )
+        aplicar_offset_scroll(top_px)
 
     def ciclo_automatico(inicio_idx):
         detener_automatizacion(reset_btn=False)
@@ -1101,64 +1150,74 @@ def main(page: ft.Page):
         my_id = state["activo_id"]
         state["auto_modo"] = True
 
-        def _ui_set_on():
-            btn_auto.text = "Automático: ON"
-
-        ui_call(_ui_set_on)
+        ui_call(lambda: setattr(btn_auto, "text", "Automático: ON"))
 
         def _runner():
             total = len(state["imagenes"])
+            recalcular_alturas_y_posiciones()
             for idx in range(inicio_idx, total):
                 if ev.is_set() or state["activo_id"] != my_id:
                     break
 
-                def _ir(i=idx):
-                    desplazar_hacia_indice(i)
+                top_img = state["posiciones_y_top"][idx] if idx < len(state["posiciones_y_top"]) else 0.0
+                alto_img = state["alturas_imgs"][idx] if idx < len(state["alturas_imgs"]) else alto_util_pantalla()
+                alto_vis = alto_util_pantalla()
+                exceso_px = max(0.0, alto_img - alto_vis)
 
-                ui_call(_ir)
+                def _ir_inicio(i=idx, t=top_img):
+                    state["indice_actual"] = i
+                    lbl_estado.value = f"V.{i + 1}/{total}"
+                    aplicar_offset_scroll(t)
+
+                ui_call(_ir_inicio)
 
                 ruta_aud = resolver_audio_vineta(idx)
-                if ruta_aud:
-                    dur = estimar_duracion_audio(ruta_aud, idx) + state["segundos_post_audio"]
+                dur_dialogo = duracion_para_vineta(ruta_aud, idx)
+                dur_total = dur_dialogo + (state["segundos_post_audio"] if ruta_aud else 0.0)
 
-                    def _tag_aud(i=idx, d=dur, r=ruta_aud):
-                        lbl_info_vineta.value = f"Audio V.{i+1}: {os.path.basename(r)} (~{d:.1f}s)"
+                def _tag(i=idx, r=ruta_aud, d=dur_total):
+                    if r:
+                        lbl_info_vineta.value = f"V.{i+1} • Audio {os.path.basename(r)} (~{d:.1f}s)"
+                    else:
+                        lbl_info_vineta.value = f"V.{i+1} • Sin audio (~{d:.1f}s)"
 
-                    ui_call(_tag_aud)
-                else:
-                    dur = state["segundos_sin_audio"]
+                ui_call(_tag)
 
-                    def _tag_sin(i=idx, d=dur):
-                        lbl_info_vineta.value = f"Sin audio V.{i+1} ({d:.1f}s)"
-
-                    ui_call(_tag_sin)
-
-                pasos = (state["pasos_larga"] or ["abajo"]) * max(1, state["repeticiones_larga"])
-                if len(pasos) > 1:
-                    dur_paso = max(0.5, dur / len(pasos))
+                if exceso_px > 24.0:
+                    esperar_con_pausa(state["segundos_quieta_arriba"], ev)
+                    if ev.is_set() or state["activo_id"] != my_id:
+                        break
+                    pasos = (state["pasos_larga"] or ["abajo"]) * max(1, state["repeticiones_larga"])
+                    vel_larga_px = max(40.0, state["vel_comic_px"] * state["factor_larga"])
                     for p in pasos:
                         if ev.is_set() or state["activo_id"] != my_id:
                             break
+                        if p == "abajo":
+                            dest = top_img + exceso_px
+                            deslizar_suave_px(dest, vel_larga_px, ev)
+                            esperar_con_pausa(state["segundos_quieta_abajo"], ev)
+                        elif p == "centro":
+                            dest = top_img + (exceso_px * 0.5)
+                            deslizar_suave_px(dest, vel_larga_px, ev)
+                            esperar_con_pausa(state["segundos_quieta_centro"], ev)
+                        else:
+                            dest = top_img
+                            deslizar_suave_px(dest, vel_larga_px, ev)
+                            esperar_con_pausa(state["segundos_quieta_arriba"], ev)
 
-                        def _p_lbl(paso_nom=p):
-                            lbl_info_vineta.value = f"V.{idx+1} • {ETIQUETA_PASO.get(paso_nom, paso_nom)}"
-
-                        ui_call(_p_lbl)
-                        restante = dur_paso
-                        while restante > 0 and not ev.is_set():
-                            while state["pausado_manual"] and not ev.is_set():
-                                time.sleep(0.1)
-                            paso_dt = min(0.1, restante)
-                            time.sleep(paso_dt)
-                            restante -= paso_dt
+                    tiempo_extra = max(0.0, dur_total - 2.0)
+                    if tiempo_extra > 0.0:
+                        esperar_con_pausa(tiempo_extra, ev)
                 else:
-                    restante = dur
-                    while restante > 0 and not ev.is_set():
-                        while state["pausado_manual"] and not ev.is_set():
-                            time.sleep(0.1)
-                        paso_dt = min(0.1, restante)
-                        time.sleep(paso_dt)
-                        restante -= paso_dt
+                    esperar_con_pausa(dur_total, ev)
+
+                if ev.is_set() or state["activo_id"] != my_id:
+                    break
+
+                # Deslizar suavemente hacia la siguiente viñeta
+                if idx + 1 < total:
+                    sig_top = state["posiciones_y_top"][idx + 1] if (idx + 1) < len(state["posiciones_y_top"]) else top_img + alto_img
+                    deslizar_suave_px(sig_top, state["vel_comic_px"], ev)
 
             def _fin_ciclo():
                 if state["activo_id"] == my_id:
@@ -1198,13 +1257,14 @@ def main(page: ft.Page):
         if not state["imagenes"]:
             return
         idx = state["indice_actual"]
-        desplazar_hacia_indice(idx)
+        ir_a_vineta_manual(idx)
         if state["auto_modo"]:
             ciclo_automatico(idx)
         else:
             ruta_aud = resolver_audio_vineta(idx)
+            dur = duracion_para_vineta(ruta_aud, idx)
             lbl_info_vineta.value = (
-                f"Repitiendo audio V.{idx+1}" if ruta_aud else f"Sin audio vinculado en V.{idx+1}"
+                f"Repitiendo V.{idx+1} (~{dur:.1f}s)" if ruta_aud else f"Sin audio vinculado en V.{idx+1}"
             )
             safe_update()
 
@@ -1218,6 +1278,7 @@ def main(page: ft.Page):
                 page.window.full_screen = state["pantalla_completa"]
         except Exception:
             pass
+        recalcular_alturas_y_posiciones()
         safe_update()
 
     def alternar_ocultar(_e=None):
@@ -1233,6 +1294,7 @@ def main(page: ft.Page):
         state["imagenes"] = imgs
         state["dimensiones_orig"] = [leer_dimensiones_rapidas(r) for r in imgs]
         state["indice_actual"] = 0
+        state["offset_actual_px"] = 0.0
         columna_vinetas.controls.clear()
 
         if not imgs:
@@ -1241,6 +1303,7 @@ def main(page: ft.Page):
             safe_update()
             return
 
+        recalcular_alturas_y_posiciones()
         for idx, ruta in enumerate(imgs):
             columna_vinetas.controls.append(
                 ft.Image(
@@ -1442,20 +1505,6 @@ def main(page: ft.Page):
         dlg.open = True
         safe_update()
 
-    def abrir_guia(_e=None):
-        items = []
-        for tit, desc in GUIA_INFORMACION:
-            items.append(ft.Text(tit, weight=ft.FontWeight.BOLD, size=12))
-            items.append(ft.Text(desc, size=11))
-        dlg = ft.AlertDialog(
-            title=ft.Text("Guía / Info"),
-            content=ft.Column(scroll=ft.ScrollMode.AUTO, height=340, spacing=6, controls=items),
-            actions=[ft.TextButton("Cerrar", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update()))],
-        )
-        page.overlay.append(dlg)
-        dlg.open = True
-        safe_update()
-
     def abrir_menu_ajustes(_e=None):
         dlg = ft.AlertDialog(
             title=ft.Text("Ajustes"),
@@ -1465,7 +1514,6 @@ def main(page: ft.Page):
                 controls=[
                     ft.Button("Ajustes cómic", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update(), abrir_ajustes_comic())),
                     ft.Button("Ajustes largas", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update(), abrir_ajustes_largas())),
-                    ft.Button("Guía / Info", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update(), abrir_guia())),
                 ],
             ),
             actions=[ft.TextButton("Cerrar", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update()))],
@@ -1551,11 +1599,11 @@ def main(page: ft.Page):
             lbl_info_vineta,
             ft.Row([
                 ft.Button("< Anterior", on_click=lambda _ev: (
-                    desplazar_hacia_indice(state["indice_actual"] - 1),
+                    ir_a_vineta_manual(state["indice_actual"] - 1),
                     safe_update(),
                 )),
                 ft.Button("Siguiente >", on_click=lambda _ev: (
-                    desplazar_hacia_indice(state["indice_actual"] + 1),
+                    ir_a_vineta_manual(state["indice_actual"] + 1),
                     safe_update(),
                 )),
                 btn_ver_flotante,
