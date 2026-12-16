@@ -25,19 +25,36 @@ def listar_carpetas_mangas():
 def listar_imagenes_en_carpeta(ruta_carpeta):
     if not os.path.isdir(ruta_carpeta):
         return []
-    archivos = []
+
+    archivos_directos = []
     for item in os.listdir(ruta_carpeta):
         ruta = os.path.join(ruta_carpeta, item)
         if os.path.isfile(ruta) and item.lower().endswith(EXTENSIONES_IMG):
-            archivos.append(ruta)
-    archivos.sort(key=lambda r: clave_natural(os.path.basename(r)))
-    return archivos
+            archivos_directos.append(ruta)
+
+    if archivos_directos:
+        archivos_directos.sort(key=lambda r: clave_natural(os.path.basename(r)))
+        return archivos_directos
+
+    archivos_subcarpetas = []
+    for raiz, _dirs, archivos in os.walk(ruta_carpeta):
+        for nombre in archivos:
+            if nombre.lower().endswith(EXTENSIONES_IMG):
+                archivos_subcarpetas.append(os.path.join(raiz, nombre))
+
+    archivos_subcarpetas.sort(
+        key=lambda r: (
+            clave_natural(os.path.relpath(os.path.dirname(r), ruta_carpeta)),
+            clave_natural(os.path.basename(r)),
+        )
+    )
+    return archivos_subcarpetas
 
 
 def main(page: ft.Page):
     page.title = "Lector de Cómics"
     page.bgcolor = ft.Colors.BLACK
-    page.padding = 8
+    page.padding = 0
 
     lbl_estado = ft.Text("Elige una carpeta de Mangas", color=ft.Colors.WHITE, size=14)
     lista_imagenes = ft.Column(
@@ -80,10 +97,25 @@ def main(page: ft.Page):
                 )
             )
 
+    contenido = ft.Container(
+        expand=True,
+        padding=8,
+        content=ft.Column(
+            expand=True,
+            spacing=8,
+            controls=[
+                fila_carpetas,
+                lbl_estado,
+                lista_imagenes,
+            ],
+        ),
+    )
+
     page.add(
-        fila_carpetas,
-        lbl_estado,
-        lista_imagenes,
+        ft.SafeArea(
+            expand=True,
+            content=contenido,
+        )
     )
 
 
