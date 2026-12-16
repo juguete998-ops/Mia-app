@@ -1,7 +1,20 @@
 [project]
 name = "mi_app"
 version = "0.1.0"
-dependencies = ["flet"]
+description = "Lector de cómics y mangas en Android"
+dependencies = [
+    "flet",
+]
 
 [tool.flet]
 main = "main.py"
+
+[tool.flet.android]
+split_per_abi = false
+
+[tool.flet.android.permission]
+"android.permission.INTERNET" = true
+"android.permission.MANAGE_EXTERNAL_STORAGE" = true
+"android.permission.READ_EXTERNAL_STORAGE" = true
+"android.permission.WRITE_EXTERNAL_STORAGE" = true
+"android.permission.READ_MEDIA_IMAGES" = true
