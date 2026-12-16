@@ -1,33 +1,32 @@
+
 name: Build Flet App
 
 on:
   push:
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
-  build-apk:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Java
-        uses: actions/setup-java@v3
-        with:
-          distribution: 'zulu'
-          java-version: '17'
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
 
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+      - name: Build Android APK
+        uses: flet-dev/flet-build-action@v1
         with:
-          channel: 'stable'
+          build-args: apk
+          project-dir: .
 
-      - name: Install Flet
-        run: pip install flet
-
-      - name: Build APK
-        run: flet build apk --force
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mia-app-apk
+          path: build/apk/*.apk
