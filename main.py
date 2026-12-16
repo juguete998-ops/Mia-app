@@ -322,7 +322,6 @@ def convertir_tartamudeo_en_texto(texto):
 
 
 def limpiar_bloque_para_tts(texto):
-    """Prepara el texto para TTS conservando intactos ¿? ¡! . , : ; … y la entonación."""
     if not texto:
         return ""
     lineas_limpias = []
@@ -997,7 +996,7 @@ def main(page: ft.Page):
     )
     txt_guion = ft.TextField(
         value="",
-        hint_text="Pega o escribe aquí tu guion con 'Imagen 1', 'Imagen 2'... Conserva ¿? ¡! y genera audios.",
+        hint_text="Pega o escribe aquí tu guion con 'Imagen 1', 'Imagen 2'... Separa automáticamente bloques y genera audios.",
         multiline=True,
         min_lines=6,
         max_lines=10,
@@ -1310,6 +1309,7 @@ def main(page: ft.Page):
             return False
 
         async def _leer_clipboard_async():
+            # 1) API moderna Flet 0.27+/0.80+: ft.Clipboard().get()
             if hasattr(ft, "Clipboard"):
                 try:
                     cb = ft.Clipboard()
@@ -1321,6 +1321,7 @@ def main(page: ft.Page):
                             return
                 except Exception:
                     pass
+            # 2) API clásica: page.get_clipboard()
             if hasattr(page, "get_clipboard"):
                 try:
                     val = page.get_clipboard()
@@ -1926,6 +1927,7 @@ def main(page: ft.Page):
             state["segundos_sin_audio"] = float((dd_sin.value or "3.5s").replace("s", ""))
             state["modo_estricto_nombre"] = dd_enlace.value == "Exacto"
             dlg.open = False
+            # Aplica al instante incluso si Auto o Pantalla Completa están activos
             if state["auto_modo"] and state["imagenes"]:
                 ciclo_automatico(state["indice_actual"])
             else:
