@@ -74,8 +74,8 @@ def main(page: ft.Page):
     else:
         for nombre in carpetas:
             fila_carpetas.controls.append(
-                ft.ElevatedButton(
-                    text=nombre,
+                ft.Button(
+                    content=ft.Text(nombre),
                     on_click=lambda e, nom=nombre: cargar_carpeta(nom),
                 )
             )
