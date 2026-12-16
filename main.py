@@ -7,6 +7,13 @@ import time
 import flet as ft
 
 try:
+    import flet_audio as fta
+    HAS_FLET_AUDIO = True
+except ImportError:
+    fta = None
+    HAS_FLET_AUDIO = False
+
+try:
     import edge_tts
     HAS_EDGE_TTS = True
 except ImportError:
@@ -384,51 +391,25 @@ def listar_contenido_carpeta(ruta_carpeta):
     return subcarpetas, archivos_txt
 
 
-def listar_archivos_guion():
-    encontrados = []
-    try:
-        os.makedirs(CARPETA_GUIONES, exist_ok=True)
-    except Exception:
-        pass
-    if os.path.isdir(CARPETA_GUIONES):
-        for raiz, _dirs, archivos in os.walk(CARPETA_GUIONES):
-            for nombre in archivos:
-                if nombre.lower().endswith(".txt"):
-                    encontrados.append(os.path.join(raiz, nombre))
-    carp_dl = os.path.join(MEMORIA_INTERNA, "Download")
-    if os.path.isdir(carp_dl):
-        try:
-            for nombre in os.listdir(carp_dl):
-                ruta_d = os.path.join(carp_dl, nombre)
-                if os.path.isfile(ruta_d) and nombre.lower().endswith(".txt"):
-                    encontrados.append(ruta_d)
-        except Exception:
-            pass
-    unicos = list(dict.fromkeys(encontrados))
-    unicos.sort(key=lambda r: os.path.getmtime(r) if os.path.exists(r) else 0.0, reverse=True)
-    return unicos
-
-
 def listar_nombres_reutilizables():
     nombres, vistos = [], set()
-    for carpeta_scan in (RUTA_MANGAS, CARPETA_AUDIOS_BASE):
+    for carpeta_scan in (RUTA_MANGAS, CARPETA_AUDIOS_BASE, CARPETA_GUIONES):
         if os.path.isdir(carpeta_scan):
             try:
                 for d in sorted(os.listdir(carpeta_scan), key=clave_natural):
-                    if (
-                        os.path.isdir(os.path.join(carpeta_scan, d))
-                        and d not in ("audios_generados", "guiones", "Salida")
-                        and d not in vistos
-                    ):
+                    if d in ("audios_generados", "guiones", "Salida"):
+                        continue
+                    full = os.path.join(carpeta_scan, d)
+                    if os.path.isdir(full) and d not in vistos:
                         vistos.add(d)
                         nombres.append(d)
+                    elif os.path.isfile(full) and d.lower().endswith(".txt"):
+                        base = os.path.splitext(d)[0].strip()
+                        if base and base not in vistos:
+                            vistos.add(base)
+                            nombres.append(base)
             except Exception:
                 pass
-    for ruta_txt in listar_archivos_guion():
-        base = os.path.splitext(os.path.basename(ruta_txt))[0].strip()
-        if base and base not in vistos:
-            vistos.add(base)
-            nombres.append(base)
     return nombres
 
 
@@ -606,6 +587,18 @@ def main(page: ft.Page):
         "activo_id": 0,
     }
 
+    audio_player = None
+    if HAS_FLET_AUDIO and fta is not None:
+        try:
+            audio_player = fta.Audio(
+                src="",
+                autoplay=False,
+                volume=1.0,
+            )
+            page.overlay.append(audio_player)
+        except Exception:
+            audio_player = None
+
     def safe_update():
         try:
             page.update()
@@ -633,11 +626,15 @@ def main(page: ft.Page):
 
     def ancho_util_pantalla():
         w = getattr(page, "width", None) or 390
-        return max(320.0, float(w) - 12.0)
+        if state["pantalla_completa"]:
+            return max(320.0, float(w))
+        return max(320.0, float(w) - 8.0)
 
     def alto_util_pantalla():
         h = getattr(page, "height", None) or 760
-        return max(240.0, float(h) - 140.0)
+        if state["pantalla_completa"]:
+            return max(300.0, float(h))
+        return max(260.0, float(h) - 120.0)
 
     def recalcular_alturas_y_posiciones():
         ancho = ancho_util_pantalla()
@@ -667,6 +664,52 @@ def main(page: ft.Page):
         except Exception:
             pass
 
+    def reproducir_audio_archivo(ruta_mp3):
+        if not ruta_mp3 or not os.path.isfile(ruta_mp3):
+            return
+        if audio_player is None:
+            return
+        try:
+            audio_player.src = ruta_mp3
+            audio_player.volume = 0.0 if state["silenciado"] else 1.0
+            if hasattr(audio_player, "play"):
+                r = audio_player.play()
+                if asyncio.iscoroutine(r):
+                    page.run_task(lambda: r)
+            safe_update()
+        except Exception:
+            pass
+
+    def detener_audio():
+        if audio_player is None:
+            return
+        try:
+            if hasattr(audio_player, "stop"):
+                r = audio_player.stop()
+                if asyncio.iscoroutine(r):
+                    page.run_task(lambda: r)
+        except Exception:
+            pass
+
+    def pausar_o_reanudar_audio(pausar):
+        if audio_player is None:
+            return
+        try:
+            if pausar and hasattr(audio_player, "pause"):
+                r = audio_player.pause()
+                if asyncio.iscoroutine(r):
+                    page.run_task(lambda: r)
+            elif (not pausar) and hasattr(audio_player, "resume"):
+                r = audio_player.resume()
+                if asyncio.iscoroutine(r):
+                    page.run_task(lambda: r)
+            elif (not pausar) and hasattr(audio_player, "play"):
+                r = audio_player.play()
+                if asyncio.iscoroutine(r):
+                    page.run_task(lambda: r)
+        except Exception:
+            pass
+
     def duracion_para_vineta(ruta_mp3, idx):
         texto = ""
         if 0 <= idx < len(state["imagenes"]):
@@ -678,12 +721,11 @@ def main(page: ft.Page):
                 texto = state["textos_por_num"].get(num, "")
         if texto:
             palabras = max(1, len(texto.split()))
-            # Ritmo de lectura natural en voz alta + margen para diálogos largos
-            return max(2.2, min(35.0, palabras / 2.3))
+            return max(2.2, min(40.0, palabras / 2.2))
         if ruta_mp3 and os.path.isfile(ruta_mp3):
             try:
                 tam = os.path.getsize(ruta_mp3)
-                return max(2.0, min(30.0, tam / 14000.0))
+                return max(2.0, min(35.0, tam / 13000.0))
             except Exception:
                 pass
         return state["segundos_sin_audio"]
@@ -723,7 +765,7 @@ def main(page: ft.Page):
         color=ft.Colors.WHITE,
     )
 
-    # ---------- CONTROLES VISTA 2 ----------
+    # ---------- CONTROLES VISTA 2 (OVERLAY SOBRE IMAGEN) ----------
     columna_vinetas = ft.Column(
         scroll=ft.ScrollMode.AUTO,
         expand=True,
@@ -732,26 +774,88 @@ def main(page: ft.Page):
     lbl_estado = ft.Text("Listo", color=ft.Colors.WHITE, size=11)
     lbl_info_vineta = ft.Text("", color=ft.Colors.AMBER_200, size=11)
 
-    btn_pausar = ft.Button("Pausar", bgcolor=ft.Colors.AMBER_800, color=ft.Colors.WHITE)
-    btn_silenciar = ft.Button("Silenciar", bgcolor=ft.Colors.GREY_800, color=ft.Colors.WHITE)
-    btn_repetir = ft.Button("Repetir Audio", bgcolor=ft.Colors.BLUE_700, color=ft.Colors.WHITE)
-    btn_auto = ft.Button("Automático: OFF", bgcolor=ft.Colors.GREEN_700, color=ft.Colors.WHITE)
-    btn_pc = ft.Button("P. Completa", bgcolor=ft.Colors.INDIGO_700, color=ft.Colors.WHITE)
-    btn_ocultar = ft.Button("Ocultar", bgcolor=ft.Colors.GREY_900, color=ft.Colors.WHITE)
-    btn_volver_guion = ft.Button("Ir a Guion", bgcolor=ft.Colors.TEAL_700, color=ft.Colors.WHITE)
-    btn_ver_flotante = ft.Button(
-        "Ver",
-        bgcolor=ft.Colors.BLACK_54,
-        color=ft.Colors.WHITE,
+    btn_pausar = ft.Button("Pausar", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.AMBER_800), color=ft.Colors.WHITE)
+    btn_silenciar = ft.Button("Silenciar", bgcolor=ft.Colors.with_opacity(0.82, ft.Colors.GREY_900), color=ft.Colors.WHITE)
+    btn_repetir = ft.Button("Repetir", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.BLUE_700), color=ft.Colors.WHITE)
+    btn_auto = ft.Button("Auto: OFF", bgcolor=ft.Colors.with_opacity(0.88, ft.Colors.GREEN_700), color=ft.Colors.WHITE)
+    btn_pc = ft.Button("P.C.", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.INDIGO_700), color=ft.Colors.WHITE)
+    btn_ocultar = ft.Button("Ocultar", bgcolor=ft.Colors.with_opacity(0.75, ft.Colors.BLACK), color=ft.Colors.WHITE)
+    btn_volver_guion = ft.Button("Guion", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.TEAL_700), color=ft.Colors.WHITE)
+
+    # Botones pequeños y semitransparentes encima de la imagen
+    btn_prev_flotante = ft.Container(
+        content=ft.Text("<", color=ft.Colors.WHITE, size=18, weight=ft.FontWeight.BOLD),
+        width=36,
+        height=48,
+        alignment=ft.alignment.center,
+        bgcolor=ft.Colors.with_opacity(0.22, ft.Colors.BLACK),
+        border_radius=8,
+        left=6,
+        top=260,
+    )
+    btn_next_flotante = ft.Container(
+        content=ft.Text(">", color=ft.Colors.WHITE, size=18, weight=ft.FontWeight.BOLD),
+        width=36,
+        height=48,
+        alignment=ft.alignment.center,
+        bgcolor=ft.Colors.with_opacity(0.22, ft.Colors.BLACK),
+        border_radius=8,
+        right=6,
+        top=260,
+    )
+    btn_ver_flotante = ft.Container(
+        content=ft.Text("Ver", color=ft.Colors.WHITE, size=11, weight=ft.FontWeight.BOLD),
+        padding=ft.padding.symmetric(horizontal=10, vertical=6),
+        bgcolor=ft.Colors.with_opacity(0.35, ft.Colors.BLACK),
+        border_radius=8,
+        left=8,
+        bottom=10,
+        visible=False,
+    )
+    btn_salir_pc_flotante = ft.Container(
+        content=ft.Text("Salir P.C.", color=ft.Colors.WHITE, size=11, weight=ft.FontWeight.BOLD),
+        padding=ft.padding.symmetric(horizontal=10, vertical=6),
+        bgcolor=ft.Colors.with_opacity(0.35, ft.Colors.BLACK),
+        border_radius=8,
+        right=8,
+        bottom=10,
         visible=False,
     )
 
-    panel_controles_lector = ft.Column(
-        spacing=4,
-        controls=[
-            ft.Row([btn_pausar, btn_silenciar, btn_repetir], spacing=4, run_spacing=4, wrap=True),
-            ft.Row([btn_auto, btn_pc, btn_ocultar, btn_volver_guion], spacing=4, run_spacing=4, wrap=True),
-        ],
+    panel_controles_inferior = ft.Container(
+        left=8,
+        right=8,
+        bottom=8,
+        padding=6,
+        border_radius=10,
+        bgcolor=ft.Colors.with_opacity(0.55, ft.Colors.BLACK),
+        content=ft.Column(
+            spacing=4,
+            tight=True,
+            controls=[
+                ft.Row([btn_pausar, btn_silenciar, btn_repetir, btn_volver_guion], spacing=4, wrap=True),
+                ft.Row([btn_auto, btn_pc, btn_ocultar], spacing=4, wrap=True),
+            ],
+        ),
+    )
+
+    barra_flotante_superior = ft.Container(
+        left=6,
+        right=6,
+        top=6,
+        padding=4,
+        border_radius=8,
+        bgcolor=ft.Colors.with_opacity(0.50, ft.Colors.BLACK),
+        content=ft.Row(
+            [
+                ft.Button("Imágenes", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.BLUE_800), color=ft.Colors.WHITE, on_click=lambda _e: abrir_selector_imagenes()),
+                ft.Button("Audios", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.GREEN_800), color=ft.Colors.WHITE, on_click=lambda _e: abrir_selector_audios()),
+                ft.Button("Ajustes", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.GREY_800), color=ft.Colors.WHITE, on_click=lambda _e: abrir_menu_ajustes()),
+                lbl_estado,
+            ],
+            spacing=4,
+            wrap=True,
+        ),
     )
 
     def refrescar_nombres(seleccionar=None):
@@ -907,38 +1011,54 @@ def main(page: ft.Page):
         safe_update()
 
     def pegar_portapapeles(_e=None):
-        def _procesar_texto(val):
-            if val and str(val).strip():
-                texto_str = str(val)
-                txt_guion.value = texto_str
-                vinetas, _b, _v, _p = separar_guion_en_dos_listas(texto_str)
+        def _aplicar_texto(texto_str):
+            if texto_str and str(texto_str).strip():
+                limpio = str(texto_str)
+                txt_guion.value = limpio
+                vinetas, _b, _v, _p = separar_guion_en_dos_listas(limpio)
                 state["lista_etiquetas_guion"] = vinetas
                 try:
-                    ruta_g = guardar_guion_txt(texto_str, txt_carpeta.value)
-                    lbl_gen_estado.value = f"Pegado ({len(vinetas)} viñetas) y guardado en {os.path.basename(ruta_g)}"
+                    ruta_g = guardar_guion_txt(limpio, txt_carpeta.value)
+                    lbl_gen_estado.value = f"Pegado ({len(vinetas)} viñetas) -> {os.path.basename(ruta_g)}"
                 except Exception:
                     lbl_gen_estado.value = f"Pegado ({len(vinetas)} viñetas)"
                 safe_update()
-            else:
-                lbl_gen_estado.value = "Portapapeles vacío: mantén presionado el recuadro y toca Pegar."
-                safe_update()
+                return True
+            return False
+
+        async def _leer_async():
+            try:
+                if hasattr(page, "get_clipboard"):
+                    val = await page.get_clipboard()
+                    if _aplicar_texto(val):
+                        return
+            except Exception:
+                pass
+            try:
+                if hasattr(txt_guion, "focus"):
+                    await txt_guion.focus()
+            except Exception:
+                pass
+            lbl_gen_estado.value = "Mantén presionado el cuadro y toca Pegar (Android restringe portapapeles en segundo plano)."
+            safe_update()
 
         try:
             if hasattr(page, "get_clipboard"):
                 res = page.get_clipboard()
                 if asyncio.iscoroutine(res):
-                    async def _get():
-                        val = await res
-                        _procesar_texto(val)
-
-                    page.run_task(_get)
+                    page.run_task(_leer_async)
                     return
-                _procesar_texto(res)
-                return
+                if _aplicar_texto(res):
+                    return
         except Exception:
             pass
 
-        lbl_gen_estado.value = "Mantén presionado el recuadro del guion y toca Pegar."
+        try:
+            if hasattr(txt_guion, "focus"):
+                txt_guion.focus()
+        except Exception:
+            pass
+        lbl_gen_estado.value = "Mantén presionado el cuadro y toca Pegar."
         safe_update()
 
     def aplicar_tartamudeo(_e=None):
@@ -1076,12 +1196,12 @@ def main(page: ft.Page):
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    # ---------- DESPLAZAMIENTO POR PÍXELES Y MODO AUTOMÁTICO ----------
+    # ---------- AUDIO + SCROLL + MODO AUTOMÁTICO ----------
     def detener_automatizacion(reset_btn=True):
         state["auto_modo"] = False
         state["stop_loop"].set()
         if reset_btn:
-            btn_auto.text = "Automático: OFF"
+            btn_auto.text = "Auto: OFF"
 
     def resolver_audio_vineta(idx):
         if not (0 <= idx < len(state["imagenes"])):
@@ -1128,19 +1248,43 @@ def main(page: ft.Page):
             ui_call(lambda val=nuevo: aplicar_offset_scroll(val))
             time.sleep(dt)
 
+    def preparar_vineta_y_audio(idx, reproducir_sonido=True):
+        total = len(state["imagenes"])
+        if total == 0:
+            return None, 0.0
+        idx = max(0, min(total - 1, idx))
+        state["indice_actual"] = idx
+        recalcular_alturas_y_posiciones()
+        top_px = state["posiciones_y_top"][idx] if idx < len(state["posiciones_y_top"]) else 0.0
+        aplicar_offset_scroll(top_px)
+
+        ruta_aud = resolver_audio_vineta(idx)
+        dur_dialogo = duracion_para_vineta(ruta_aud, idx)
+        dur_total = dur_dialogo + (state["segundos_post_audio"] if ruta_aud else 0.0)
+
+        lbl_estado.value = f"{idx + 1}/{total}"
+        if ruta_aud:
+            lbl_info_vineta.value = f"V.{idx + 1} • {os.path.basename(ruta_aud)} (~{dur_total:.1f}s)"
+            if reproducir_sonido:
+                detener_audio()
+                reproducir_audio_archivo(ruta_aud)
+        else:
+            lbl_info_vineta.value = f"V.{idx + 1} • Sin audio (~{dur_total:.1f}s)"
+            if reproducir_sonido:
+                detener_audio()
+
+        return ruta_aud, dur_total
+
     def ir_a_vineta_manual(idx):
         total = len(state["imagenes"])
         if total == 0:
             return
         idx = max(0, min(total - 1, idx))
-        state["indice_actual"] = idx
-        top_px = state["posiciones_y_top"][idx] if idx < len(state["posiciones_y_top"]) else 0.0
-        lbl_estado.value = f"V.{idx + 1}/{total}"
-        ruta_aud = resolver_audio_vineta(idx)
-        lbl_info_vineta.value = (
-            f"V.{idx + 1}: {os.path.basename(ruta_aud)}" if ruta_aud else f"V.{idx + 1} (sin audio)"
-        )
-        aplicar_offset_scroll(top_px)
+        if state["auto_modo"]:
+            ciclo_automatico(idx)
+        else:
+            preparar_vineta_y_audio(idx, reproducir_sonido=True)
+            safe_update()
 
     def ciclo_automatico(inicio_idx):
         detener_automatizacion(reset_btn=False)
@@ -1149,39 +1293,46 @@ def main(page: ft.Page):
         state["activo_id"] += 1
         my_id = state["activo_id"]
         state["auto_modo"] = True
+        state["pausado_manual"] = False
 
-        ui_call(lambda: setattr(btn_auto, "text", "Automático: ON"))
+        ui_call(lambda: (
+            setattr(btn_auto, "text", "Auto: ON"),
+            setattr(btn_pausar, "text", "Pausar"),
+        ))
 
         def _runner():
             total = len(state["imagenes"])
-            recalcular_alturas_y_posiciones()
             for idx in range(inicio_idx, total):
                 if ev.is_set() or state["activo_id"] != my_id:
                     break
+
+                def _prep(i=idx):
+                    recalcular_alturas_y_posiciones()
+                    top_i = state["posiciones_y_top"][i] if i < len(state["posiciones_y_top"]) else 0.0
+                    state["indice_actual"] = i
+                    aplicar_offset_scroll(top_i)
+                    r_aud = resolver_audio_vineta(i)
+                    d_tot = duracion_para_vineta(r_aud, i) + (state["segundos_post_audio"] if r_aud else 0.0)
+                    lbl_estado.value = f"{i + 1}/{total}"
+                    if r_aud:
+                        lbl_info_vineta.value = f"V.{i + 1} • {os.path.basename(r_aud)} (~{d_tot:.1f}s)"
+                        detener_audio()
+                        reproducir_audio_archivo(r_aud)
+                    else:
+                        lbl_info_vineta.value = f"V.{i + 1} • Sin audio (~{d_tot:.1f}s)"
+                        detener_audio()
+
+                ui_call(_prep)
+                time.sleep(0.12)
 
                 top_img = state["posiciones_y_top"][idx] if idx < len(state["posiciones_y_top"]) else 0.0
                 alto_img = state["alturas_imgs"][idx] if idx < len(state["alturas_imgs"]) else alto_util_pantalla()
                 alto_vis = alto_util_pantalla()
                 exceso_px = max(0.0, alto_img - alto_vis)
 
-                def _ir_inicio(i=idx, t=top_img):
-                    state["indice_actual"] = i
-                    lbl_estado.value = f"V.{i + 1}/{total}"
-                    aplicar_offset_scroll(t)
-
-                ui_call(_ir_inicio)
-
                 ruta_aud = resolver_audio_vineta(idx)
-                dur_dialogo = duracion_para_vineta(ruta_aud, idx)
-                dur_total = dur_dialogo + (state["segundos_post_audio"] if ruta_aud else 0.0)
-
-                def _tag(i=idx, r=ruta_aud, d=dur_total):
-                    if r:
-                        lbl_info_vineta.value = f"V.{i+1} • Audio {os.path.basename(r)} (~{d:.1f}s)"
-                    else:
-                        lbl_info_vineta.value = f"V.{i+1} • Sin audio (~{d:.1f}s)"
-
-                ui_call(_tag)
+                dur_total = duracion_para_vineta(ruta_aud, idx) + (state["segundos_post_audio"] if ruta_aud else 0.0)
+                t_inicio = time.monotonic()
 
                 if exceso_px > 24.0:
                     esperar_con_pausa(state["segundos_quieta_arriba"], ev)
@@ -1193,28 +1344,25 @@ def main(page: ft.Page):
                         if ev.is_set() or state["activo_id"] != my_id:
                             break
                         if p == "abajo":
-                            dest = top_img + exceso_px
-                            deslizar_suave_px(dest, vel_larga_px, ev)
+                            deslizar_suave_px(top_img + exceso_px, vel_larga_px, ev)
                             esperar_con_pausa(state["segundos_quieta_abajo"], ev)
                         elif p == "centro":
-                            dest = top_img + (exceso_px * 0.5)
-                            deslizar_suave_px(dest, vel_larga_px, ev)
+                            deslizar_suave_px(top_img + (exceso_px * 0.5), vel_larga_px, ev)
                             esperar_con_pausa(state["segundos_quieta_centro"], ev)
                         else:
-                            dest = top_img
-                            deslizar_suave_px(dest, vel_larga_px, ev)
+                            deslizar_suave_px(top_img, vel_larga_px, ev)
                             esperar_con_pausa(state["segundos_quieta_arriba"], ev)
 
-                    tiempo_extra = max(0.0, dur_total - 2.0)
-                    if tiempo_extra > 0.0:
-                        esperar_con_pausa(tiempo_extra, ev)
+                    transcurrido = time.monotonic() - t_inicio
+                    restante_audio = max(0.0, dur_total - transcurrido)
+                    if restante_audio > 0.0:
+                        esperar_con_pausa(restante_audio, ev)
                 else:
                     esperar_con_pausa(dur_total, ev)
 
                 if ev.is_set() or state["activo_id"] != my_id:
                     break
 
-                # Deslizar suavemente hacia la siguiente viñeta
                 if idx + 1 < total:
                     sig_top = state["posiciones_y_top"][idx + 1] if (idx + 1) < len(state["posiciones_y_top"]) else top_img + alto_img
                     deslizar_suave_px(sig_top, state["vel_comic_px"], ev)
@@ -1222,7 +1370,7 @@ def main(page: ft.Page):
             def _fin_ciclo():
                 if state["activo_id"] == my_id:
                     state["auto_modo"] = False
-                    btn_auto.text = "Automático: OFF"
+                    btn_auto.text = "Auto: OFF"
                     lbl_info_vineta.value = "Fin del recorrido automático"
 
             ui_call(_fin_ciclo)
@@ -1244,12 +1392,18 @@ def main(page: ft.Page):
     def toggle_pausa(_e=None):
         state["pausado_manual"] = not state["pausado_manual"]
         btn_pausar.text = "Reanudar" if state["pausado_manual"] else "Pausar"
+        pausar_o_reanudar_audio(state["pausado_manual"])
         lbl_info_vineta.value = "Pausado" if state["pausado_manual"] else "Reanudado"
         safe_update()
 
     def toggle_silenciar(_e=None):
         state["silenciado"] = not state["silenciado"]
         btn_silenciar.text = "Con sonido" if state["silenciado"] else "Silenciar"
+        if audio_player is not None:
+            try:
+                audio_player.volume = 0.0 if state["silenciado"] else 1.0
+            except Exception:
+                pass
         lbl_info_vineta.value = "Silenciado" if state["silenciado"] else "Sonido activado"
         safe_update()
 
@@ -1257,39 +1411,43 @@ def main(page: ft.Page):
         if not state["imagenes"]:
             return
         idx = state["indice_actual"]
-        ir_a_vineta_manual(idx)
         if state["auto_modo"]:
             ciclo_automatico(idx)
         else:
-            ruta_aud = resolver_audio_vineta(idx)
-            dur = duracion_para_vineta(ruta_aud, idx)
-            lbl_info_vineta.value = (
-                f"Repitiendo V.{idx+1} (~{dur:.1f}s)" if ruta_aud else f"Sin audio vinculado en V.{idx+1}"
-            )
+            preparar_vineta_y_audio(idx, reproducir_sonido=True)
             safe_update()
+
+    def aplicar_visibilidad_overlay():
+        vis = state["botones_visibles"]
+        pc = state["pantalla_completa"]
+        barra_flotante_superior.visible = vis
+        panel_controles_inferior.visible = vis
+        btn_prev_flotante.visible = vis
+        btn_next_flotante.visible = vis
+        btn_ver_flotante.visible = not vis
+        btn_salir_pc_flotante.visible = (not vis) and pc
+        barra_tabs_externa.visible = not pc
 
     def alternar_pantalla_completa(_e=None):
         state["pantalla_completa"] = not state["pantalla_completa"]
-        btn_pc.text = "Salir P.C." if state["pantalla_completa"] else "P. Completa"
-        barra_superior.visible = not state["pantalla_completa"]
-        barra_lector_top.visible = not state["pantalla_completa"]
+        btn_pc.text = "Salir P.C." if state["pantalla_completa"] else "P.C."
         try:
             if hasattr(page, "window") and page.window is not None:
                 page.window.full_screen = state["pantalla_completa"]
         except Exception:
             pass
+        aplicar_visibilidad_overlay()
         recalcular_alturas_y_posiciones()
         safe_update()
 
     def alternar_ocultar(_e=None):
         state["botones_visibles"] = not state["botones_visibles"]
-        panel_controles_lector.visible = state["botones_visibles"]
-        barra_lector_top.visible = state["botones_visibles"] and (not state["pantalla_completa"])
-        btn_ver_flotante.visible = not state["botones_visibles"]
+        aplicar_visibilidad_overlay()
         safe_update()
 
     def cargar_carpeta_imagenes(carpeta):
         detener_automatizacion(reset_btn=True)
+        detener_audio()
         imgs = listar_imagenes(carpeta)
         state["imagenes"] = imgs
         state["dimensiones_orig"] = [leer_dimensiones_rapidas(r) for r in imgs]
@@ -1563,6 +1721,8 @@ def main(page: ft.Page):
 
     def _ir_a_tab(idx_tab):
         if idx_tab == 0:
+            detener_automatizacion(reset_btn=True)
+            detener_audio()
             if state["pantalla_completa"]:
                 alternar_pantalla_completa()
             contenedor_tab.content = vista_generador
@@ -1578,44 +1738,28 @@ def main(page: ft.Page):
     btn_pc.on_click = alternar_pantalla_completa
     btn_ocultar.on_click = alternar_ocultar
     btn_volver_guion.on_click = lambda _ev: _ir_a_tab(0)
+
+    btn_prev_flotante.on_click = lambda _ev: ir_a_vineta_manual(state["indice_actual"] - 1)
+    btn_next_flotante.on_click = lambda _ev: ir_a_vineta_manual(state["indice_actual"] + 1)
     btn_ver_flotante.on_click = alternar_ocultar
+    btn_salir_pc_flotante.on_click = alternar_pantalla_completa
 
-    barra_lector_top = ft.Row(
-        [
-            ft.Button("Imágenes", on_click=abrir_selector_imagenes),
-            ft.Button("Audios", on_click=abrir_selector_audios),
-            ft.Button("Ajustes", on_click=abrir_menu_ajustes),
-            lbl_estado,
-        ],
-        spacing=4,
-        wrap=True,
-    )
-
-    vista_lector = ft.Column(
+    vista_lector = ft.Stack(
         expand=True,
-        spacing=4,
         controls=[
-            barra_lector_top,
-            lbl_info_vineta,
-            ft.Row([
-                ft.Button("< Anterior", on_click=lambda _ev: (
-                    ir_a_vineta_manual(state["indice_actual"] - 1),
-                    safe_update(),
-                )),
-                ft.Button("Siguiente >", on_click=lambda _ev: (
-                    ir_a_vineta_manual(state["indice_actual"] + 1),
-                    safe_update(),
-                )),
-                btn_ver_flotante,
-            ], spacing=6, wrap=True),
             columna_vinetas,
-            panel_controles_lector,
+            barra_flotante_superior,
+            btn_prev_flotante,
+            btn_next_flotante,
+            panel_controles_inferior,
+            btn_ver_flotante,
+            btn_salir_pc_flotante,
         ],
     )
 
-    contenedor_tab = ft.Container(content=vista_generador, expand=True, padding=6)
+    contenedor_tab = ft.Container(content=vista_generador, expand=True, padding=4)
 
-    barra_superior = ft.Row(
+    barra_tabs_externa = ft.Row(
         [
             ft.FilledButton("1. Guion y Audios", on_click=lambda _ev: _ir_a_tab(0), expand=True),
             ft.FilledButton("2. Lector Cómic", on_click=lambda _ev: _ir_a_tab(1), expand=True),
@@ -1629,12 +1773,13 @@ def main(page: ft.Page):
             content=ft.Column(
                 expand=True,
                 spacing=4,
-                controls=[barra_superior, contenedor_tab],
+                controls=[barra_tabs_externa, contenedor_tab],
             ),
         )
     )
 
     refrescar_nombres()
+    aplicar_visibilidad_overlay()
     safe_update()
 
 
