@@ -420,6 +420,13 @@ def leer_dimensiones_rapidas(ruta_img):
                     h = 1 + ((bits >> 14) & 0x3FFF)
                     if w > 0 and h > 0:
                         return int(w), int(h)
+                elif chunk == b"VP8 " and len(cab) >= 30:
+                    if cab[23:26] == b"\x9d\x01\x2a":
+                        w_raw, h_raw = struct.unpack("<HH", cab[26:30])
+                        w = w_raw & 0x3FFF
+                        h = h_raw & 0x3FFF
+                        if w > 0 and h > 0:
+                            return int(w), int(h)
             if len(cab) >= 2 and cab[:2] == b"\xff\xd8":
                 f.seek(2)
                 while True:
@@ -444,6 +451,10 @@ def leer_dimensiones_rapidas(ruta_img):
                     if tam < 2:
                         break
                     f.seek(tam - 2, os.SEEK_CUR)
+            if len(cab) >= 26 and cab[:2] == b"BM":
+                w, h = struct.unpack("<ii", cab[18:26])
+                if w > 0 and abs(h) > 0:
+                    return int(w), int(abs(h))
     except Exception:
         pass
     return None, None
@@ -736,9 +747,9 @@ def main(page: ft.Page):
         for idx, _r in enumerate(state["imagenes"]):
             w_o, h_o = state["dimensiones_orig"][idx] if idx < len(state["dimensiones_orig"]) else (None, None)
             if w_o and h_o and w_o > 0:
-                h_px = max(80.0, ancho * (h_o / float(w_o)))
+                h_px = max(120.0, ancho * (h_o / float(w_o)))
             else:
-                h_px = max(120.0, ancho * 1.45)
+                h_px = max(240.0, ancho * 2.2)
             alturas.append(h_px)
             posiciones.append(acum)
             acum += h_px
@@ -809,11 +820,11 @@ def main(page: ft.Page):
                 texto = state["textos_por_num"].get(num, "")
         if texto:
             palabras = max(1, len(texto.split()))
-            return max(2.2, min(40.0, palabras / 2.2))
+            return max(2.0, min(35.0, palabras / 2.4))
         if ruta_mp3 and os.path.isfile(ruta_mp3):
             try:
                 tam = os.path.getsize(ruta_mp3)
-                return max(2.0, min(35.0, tam / 13000.0))
+                return max(1.8, min(30.0, tam / 14000.0))
             except Exception:
                 pass
         return state["segundos_sin_audio"]
@@ -1319,7 +1330,7 @@ def main(page: ft.Page):
         if abs(diff) < 2.0:
             ui_call(lambda: aplicar_offset_scroll(destino_px))
             return
-        vel = max(35.0, float(velocidad_px_seg))
+        vel = max(45.0, float(velocidad_px_seg))
         dt = 0.05
         paso = vel * dt
         while not ev.is_set():
@@ -1350,12 +1361,12 @@ def main(page: ft.Page):
 
         lbl_estado.value = f"{idx + 1}/{total}"
         if ruta_aud:
-            lbl_info_vineta.value = f"V.{idx + 1} • {os.path.basename(ruta_aud)} (~{dur_total:.1f}s)"
+            lbl_info_vineta.value = f"V.{idx + 1}/{total} • {os.path.basename(ruta_aud)} (~{dur_total:.1f}s)"
             if reproducir_sonido:
                 detener_audio()
                 reproducir_audio_archivo(ruta_aud)
         else:
-            lbl_info_vineta.value = f"V.{idx + 1} • Sin audio (~{dur_total:.1f}s)"
+            lbl_info_vineta.value = f"V.{idx + 1}/{total} • Sin audio (~{dur_total:.1f}s)"
             if reproducir_sonido:
                 detener_audio()
 
@@ -1401,15 +1412,15 @@ def main(page: ft.Page):
                     d_tot = duracion_para_vineta(r_aud, i) + (state["segundos_post_audio"] if r_aud else 0.0)
                     lbl_estado.value = f"{i + 1}/{total}"
                     if r_aud:
-                        lbl_info_vineta.value = f"V.{i + 1} • {os.path.basename(r_aud)} (~{d_tot:.1f}s)"
+                        lbl_info_vineta.value = f"V.{i + 1}/{total} • {os.path.basename(r_aud)} (~{d_tot:.1f}s)"
                         detener_audio()
                         reproducir_audio_archivo(r_aud)
                     else:
-                        lbl_info_vineta.value = f"V.{i + 1} • Sin audio (~{d_tot:.1f}s)"
+                        lbl_info_vineta.value = f"V.{i + 1}/{total} • Sin audio (~{d_tot:.1f}s)"
                         detener_audio()
 
                 ui_call(_prep)
-                time.sleep(0.12)
+                time.sleep(0.10)
 
                 top_img = state["posiciones_y_top"][idx] if idx < len(state["posiciones_y_top"]) else 0.0
                 alto_img = state["alturas_imgs"][idx] if idx < len(state["alturas_imgs"]) else alto_util_pantalla()
@@ -1420,12 +1431,12 @@ def main(page: ft.Page):
                 dur_total = duracion_para_vineta(ruta_aud, idx) + (state["segundos_post_audio"] if ruta_aud else 0.0)
                 t_inicio = time.monotonic()
 
-                if exceso_px > 24.0:
+                if exceso_px > 20.0:
                     esperar_con_pausa(state["segundos_quieta_arriba"], ev)
                     if ev.is_set() or state["activo_id"] != my_id:
                         break
                     pasos = (state["pasos_larga"] or ["abajo"]) * max(1, state["repeticiones_larga"])
-                    vel_larga_px = max(40.0, state["vel_comic_px"] * state["factor_larga"])
+                    vel_larga_px = max(60.0, state["vel_comic_px"] * state["factor_larga"])
                     for p in pasos:
                         if ev.is_set() or state["activo_id"] != my_id:
                             break
@@ -1440,7 +1451,7 @@ def main(page: ft.Page):
                             esperar_con_pausa(state["segundos_quieta_arriba"], ev)
 
                     transcurrido = time.monotonic() - t_inicio
-                    restante_audio = max(0.0, dur_total - transcurrido)
+                    restante_audio = max(0.0, min(dur_total - transcurrido, 6.0))
                     if restante_audio > 0.0:
                         esperar_con_pausa(restante_audio, ev)
                 else:
@@ -1450,14 +1461,21 @@ def main(page: ft.Page):
                     break
 
                 if idx + 1 < total:
-                    sig_top = state["posiciones_y_top"][idx + 1] if (idx + 1) < len(state["posiciones_y_top"]) else top_img + alto_img
-                    deslizar_suave_px(sig_top, state["vel_comic_px"], ev)
+                    sig_idx = idx + 1
+                    sig_top = state["posiciones_y_top"][sig_idx] if sig_idx < len(state["posiciones_y_top"]) else top_img + alto_img
+                    deslizar_suave_px(sig_top, max(220.0, state["vel_comic_px"]), ev)
+                    ui_call(lambda n_i=sig_idx: (
+                        setattr(state, "__noop__", None),
+                        state.update({"indice_actual": n_i}),
+                        setattr(lbl_estado, "value", f"{n_i + 1}/{total}"),
+                        aplicar_offset_scroll(sig_top),
+                    ))
 
             def _fin_ciclo():
                 if state["activo_id"] == my_id:
                     state["auto_modo"] = False
                     _set_btn_text(btn_auto, "Auto: OFF")
-                    lbl_info_vineta.value = "Fin del recorrido automático"
+                    lbl_info_vineta.value = f"Completado ({total}/{total} imágenes)"
 
             ui_call(_fin_ciclo)
 
@@ -1663,7 +1681,7 @@ def main(page: ft.Page):
             safe_update()
 
         dlg = ft.AlertDialog(
-            title=ft.Text("Ajustes cómic"),
+            title=ft.Text("Ajustes todo el cómic"),
             content=ft.Column(tight=True, spacing=8, controls=[dd_vel, dd_post, dd_sin, dd_enlace]),
             actions=[ft.FilledButton("Listo", on_click=_guardar)],
         )
@@ -1698,13 +1716,13 @@ def main(page: ft.Page):
             options=[ft.dropdown.Option(o) for o in REPETICIONES_LARGA],
         )
         pasos_temp = list(state["pasos_larga"] or ["abajo"])
-        lbl_pasos = ft.Text(" -> ".join(ETIQUETA_PASO.get(p, p) for p in pasos_temp), size=12)
+        lbl_pasos = ft.Text(" → ".join(ETIQUETA_PASO.get(p, p) for p in pasos_temp), size=12)
 
         def _add_p(p):
             if len(pasos_temp) >= 8:
                 pasos_temp.pop(0)
             pasos_temp.append(p)
-            lbl_pasos.value = " -> ".join(ETIQUETA_PASO.get(x, x) for x in pasos_temp)
+            lbl_pasos.value = " → ".join(ETIQUETA_PASO.get(x, x) for x in pasos_temp)
             safe_update()
 
         def _reset_p(_ev):
@@ -1734,6 +1752,7 @@ def main(page: ft.Page):
                     dd_qc,
                     dd_qb,
                     dd_rep,
+                    ft.Text("Secuencia de movimientos:", size=12),
                     ft.Row([
                         ft.Button("↓ Abajo", on_click=lambda _ev: _add_p("abajo")),
                         ft.Button("• Centro", on_click=lambda _ev: _add_p("centro")),
@@ -1756,8 +1775,8 @@ def main(page: ft.Page):
                 tight=True,
                 spacing=8,
                 controls=[
-                    ft.Button("Ajustes cómic", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update(), abrir_ajustes_comic())),
-                    ft.Button("Ajustes largas", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update(), abrir_ajustes_largas())),
+                    ft.Button("Ajustes todo el cómic", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update(), abrir_ajustes_comic())),
+                    ft.Button("Ajustes imágenes largas", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update(), abrir_ajustes_largas())),
                 ],
             ),
             actions=[ft.TextButton("Cerrar", on_click=lambda _ev: (setattr(dlg, "open", False), safe_update()))],
