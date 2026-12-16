@@ -1,5 +1,4 @@
 import asyncio
-import math
 import os
 import re
 import struct
@@ -53,7 +52,6 @@ TIEMPOS_QUIETA = ["0.0s", "0.5s", "1.0s", "1.5s", "2.0s", "3.0s"]
 PAUSAS_SIN_AUDIO = ["2.0s", "3.0s", "4.0s", "5.0s", "7.0s", "10.0s"]
 ESPERAS_POST_AUDIO = ["0.0s", "1.0s", "1.5s", "2.0s", "3.0s", "4.0s", "5.0s"]
 REPETICIONES_LARGA = ["1x", "2x", "3x"]
-TIEMPOS_AUTO_OCULTAR = ["2s", "3s", "4s", "5s", "7s", "10s", "Nunca"]
 
 VEL_COMIC_PX_SEG = {
     "Aún más lento": 42.0,
@@ -91,22 +89,22 @@ GUIA_INFORMACION = [
     (
         "1. Permisos en Android",
         "Para leer y guardar archivos en /storage/emulated/0/Download/Mangas, activa 'Acceso a todos los archivos' "
-        "para esta app en Ajustes del teléfono > Aplicaciones > Permisos y toca Recargar."
+        "para esta app en Ajustes del teléfono > Aplicaciones > Permisos.",
     ),
     (
         "2. Automático (OFF / ON)",
         "Con 'Automático: ON', avanza de viñeta en viñeta desde la imagen actual, aplica los tiempos de audio/pausa "
-        "y desliza automáticamente. Al ponerlo en OFF detiene el avance automático."
+        "y desliza automáticamente. Al ponerlo en OFF detiene el avance automático.",
     ),
     (
         "3. Separar en 2 TXT y Generar Audios",
         "En '1. Guion y Audios' puedes pegar o cargar un .txt, separar en Vinetas y Dialogos, convertir tartamudeo "
-        "y generar los .mp3 con edge-tts en Download/Mangas/audios_generados/<proyecto>."
+        "y generar los .mp3 con edge-tts en Download/Mangas/audios_generados/<proyecto>.",
     ),
     (
         "4. Ajustes cómic y Ajustes largas",
-        "Configura velocidad del cómic, espera tras audio, pausa sin audio, enlace por Nº o nombre exacto, "
-        "auto-ocultar botones y la secuencia de pasos (Abajo, Centro, Arriba, repeticiones y pausas) para imágenes largas."
+        "Configura velocidad del cómic, espera tras audio, pausa sin audio, enlace por Nº o nombre exacto "
+        "y la secuencia de pasos (Abajo, Centro, Arriba, repeticiones y pausas) para imágenes largas.",
     ),
 ]
 
@@ -587,17 +585,13 @@ def main(page: ft.Page):
     page.bgcolor = ft.Colors.BLACK
     page.padding = 0
 
-    # Estado Generador / Separador / Audios
     state = {
         "generando": False,
-        "archivos_guion": [],
         "ruta_explorador": CARPETA_GUIONES,
         "lista_etiquetas_guion": [],
         "ruta_base": RUTA_MANGAS if os.path.isdir(RUTA_MANGAS) else MEMORIA_INTERNA,
         "imagenes": [],
         "dimensiones_orig": [],
-        "alturas_imgs": [],
-        "posiciones_y_top": [],
         "audios_por_stem": {},
         "audios_por_num": {},
         "textos_por_stem": {},
@@ -617,11 +611,8 @@ def main(page: ft.Page):
         "segundos_quieta_abajo": 0.5,
         "segundos_sin_audio": 3.5,
         "segundos_post_audio": 1.5,
-        "segundos_auto_ocultar_pc": 3.0,
         "pasos_larga": ["abajo"],
         "repeticiones_larga": 1,
-        "audio_activo": None,
-        "audio_restante": 0.0,
         "stop_loop": threading.Event(),
         "activo_id": 0,
     }
@@ -639,10 +630,12 @@ def main(page: ft.Page):
                 safe_update()
             except Exception:
                 pass
+
         try:
             if hasattr(page, "run_task"):
                 async def _coro():
                     _run()
+
                 page.run_task(_coro)
             else:
                 _run()
@@ -721,7 +714,7 @@ def main(page: ft.Page):
     btn_ocultar = ft.Button("Ocultar", bgcolor=ft.Colors.GREY_900, color=ft.Colors.WHITE)
     btn_ver_flotante = ft.Button(
         "Ver",
-        bgcolor=ft.Colors.BLACK54,
+        bgcolor=ft.Colors.BLACK_54,
         color=ft.Colors.WHITE,
         visible=False,
     )
@@ -782,14 +775,14 @@ def main(page: ft.Page):
             dlg.open = False
             safe_update()
 
-        def _guardar_solo(e):
+        def _guardar_solo(_e):
             nom = sanear_nombre(campo.value)
             txt_carpeta.value = nom
             refrescar_nombres(seleccionar=nom)
             lbl_gen_estado.value = f"Proyecto listo: {nom}"
             _cerrar(dlg)
 
-        def _guardar_y_generar(e):
+        def _guardar_y_generar(_e):
             nom = sanear_nombre(campo.value)
             txt_carpeta.value = nom
             refrescar_nombres(seleccionar=nom)
@@ -825,21 +818,21 @@ def main(page: ft.Page):
             subs, txts = listar_contenido_carpeta(state["ruta_explorador"])
             for sub in subs:
                 ruta_sub = os.path.join(state["ruta_explorador"], sub)
+
                 def _entrar(_ev, d=ruta_sub):
                     state["ruta_explorador"] = d
                     poblar()
                     safe_update()
-                lista_col.controls.append(
-                    ft.Button(f"[Carpeta] {sub}", on_click=_entrar)
-                )
+
+                lista_col.controls.append(ft.Button(f"[Carpeta] {sub}", on_click=_entrar))
             for r_txt in txts:
+
                 def _elegir(_ev, a=r_txt):
                     dlg.open = False
                     safe_update()
                     cargar_archivo_en_editor(a)
-                lista_col.controls.append(
-                    ft.Button(f"[TXT] {os.path.basename(r_txt)}", on_click=_elegir)
-                )
+
+                lista_col.controls.append(ft.Button(f"[TXT] {os.path.basename(r_txt)}", on_click=_elegir))
             if not subs and not txts:
                 lista_col.controls.append(ft.Text("Sin carpetas ni .txt aquí.", size=12))
 
@@ -898,6 +891,7 @@ def main(page: ft.Page):
                             txt_guion.value = str(val)
                             lbl_gen_estado.value = "Pegado desde portapapeles"
                             safe_update()
+
                     page.run_task(_get)
                     return
                 texto = res
@@ -1025,6 +1019,7 @@ def main(page: ft.Page):
                 def _u():
                     barra_progreso.value = paso / max(1, tot)
                     lbl_gen_estado.value = f"Generando {paso}/{tot} • OK:{ok_c} • Err:{err_c}"
+
                 ui_call(_u)
 
             ok_c, err_c = asyncio.run(_generar_lote_mp3_concurrente(tareas, voz, _on_prog, concurrencia=3))
@@ -1036,11 +1031,14 @@ def main(page: ft.Page):
                 state["generando"] = False
                 btn_generar.disabled = False
                 refrescar_nombres(seleccionar=nombre_sub)
-                lbl_gen_estado.value = f"Listo [{nombre_sub}]: {ok_c}/{total} audios" + (f" • {msg_ren}" if msg_ren else "")
+                lbl_gen_estado.value = f"Listo [{nombre_sub}]: {ok_c}/{total} audios" + (
+                    f" • {msg_ren}" if msg_ren else ""
+                )
                 if state["imagenes"]:
                     coinc = buscar_carpeta_audio_coincidente(os.path.dirname(state["imagenes"][0]))
                     if coinc and os.path.abspath(coinc) == os.path.abspath(carpeta_out):
                         cargar_carpeta_audios(carpeta_out, notificar=True)
+
             ui_call(_fin)
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -1090,6 +1088,7 @@ def main(page: ft.Page):
 
         def _ui_set_on():
             btn_auto.text = "Automático: ON"
+
         ui_call(_ui_set_on)
 
         def _runner():
@@ -1100,29 +1099,35 @@ def main(page: ft.Page):
 
                 def _ir(i=idx):
                     desplazar_hacia_indice(i)
+
                 ui_call(_ir)
 
                 ruta_aud = resolver_audio_vineta(idx)
                 if ruta_aud:
                     dur = estimar_duracion_audio(ruta_aud, idx) + state["segundos_post_audio"]
+
                     def _tag_aud(i=idx, d=dur):
                         lbl_info_vineta.value = f"Audio V.{i+1} (~{d:.1f}s)"
+
                     ui_call(_tag_aud)
                 else:
                     dur = state["segundos_sin_audio"]
+
                     def _tag_sin(i=idx, d=dur):
                         lbl_info_vineta.value = f"Sin audio V.{i+1} ({d:.1f}s)"
+
                     ui_call(_tag_sin)
 
-                # Pasos de imágenes largas si aplica
                 pasos = (state["pasos_larga"] or ["abajo"]) * max(1, state["repeticiones_larga"])
                 if len(pasos) > 1:
                     dur_paso = max(0.5, dur / len(pasos))
                     for p in pasos:
                         if ev.is_set() or state["activo_id"] != my_id:
                             break
+
                         def _p_lbl(paso_nom=p):
                             lbl_info_vineta.value = f"V.{idx+1} • {ETIQUETA_PASO.get(paso_nom, paso_nom)}"
+
                         ui_call(_p_lbl)
                         restante = dur_paso
                         while restante > 0 and not ev.is_set():
@@ -1145,6 +1150,7 @@ def main(page: ft.Page):
                     state["auto_modo"] = False
                     btn_auto.text = "Automático: OFF"
                     lbl_info_vineta.value = "Fin del recorrido automático"
+
             ui_call(_fin_ciclo)
 
         threading.Thread(target=_runner, daemon=True).start()
