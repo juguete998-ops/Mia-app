@@ -1,0 +1,7 @@
+[project]
+name = "mi_app"
+version = "0.1.0"
+dependencies = ["flet"]
+
+[tool.flet]
+main = "main.py"
