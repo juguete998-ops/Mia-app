@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import os
 import re
 import struct
@@ -93,16 +94,68 @@ RE_ROTULO_SEP = re.compile(
 )
 
 
+# ================= HELPERS COMPATIBILIDAD FLET =================
 def _alineacion_centro():
-    if hasattr(ft, "Alignment") and hasattr(ft.Alignment, "CENTER"):
-        return ft.Alignment.CENTER
-    if hasattr(ft, "alignment") and hasattr(ft.alignment, "center"):
-        return ft.alignment.center
-    if hasattr(ft, "alignment") and hasattr(ft.alignment, "Alignment"):
-        return ft.alignment.Alignment(0, 0)
+    try:
+        if hasattr(ft, "Alignment") and hasattr(ft.Alignment, "CENTER"):
+            return ft.Alignment.CENTER
+    except Exception:
+        pass
+    try:
+        if hasattr(ft, "alignment") and hasattr(ft.alignment, "center"):
+            return ft.alignment.center
+    except Exception:
+        pass
+    try:
+        if hasattr(ft, "Alignment"):
+            return ft.Alignment(0, 0)
+    except Exception:
+        pass
     return None
 
 
+def _padding_simetrico(horizontal=10, vertical=6):
+    try:
+        if hasattr(ft, "Padding") and hasattr(ft.Padding, "symmetric"):
+            return ft.Padding.symmetric(horizontal=horizontal, vertical=vertical)
+    except Exception:
+        pass
+    try:
+        if hasattr(ft, "padding") and hasattr(ft.padding, "symmetric"):
+            return ft.padding.symmetric(horizontal=horizontal, vertical=vertical)
+    except Exception:
+        pass
+    try:
+        if hasattr(ft, "Padding"):
+            return ft.Padding(left=horizontal, top=vertical, right=horizontal, bottom=vertical)
+    except Exception:
+        pass
+    return 8
+
+
+def _set_btn_text(btn, nuevo_texto):
+    try:
+        if hasattr(btn, "text") and isinstance(getattr(btn, "text", None), str):
+            btn.text = nuevo_texto
+            return
+    except Exception:
+        pass
+    try:
+        if hasattr(btn, "content"):
+            if isinstance(btn.content, ft.Text):
+                btn.content.value = nuevo_texto
+            else:
+                btn.content = ft.Text(nuevo_texto)
+            return
+    except Exception:
+        pass
+    try:
+        btn.text = nuevo_texto
+    except Exception:
+        pass
+
+
+# ================= UTILIDADES DE TEXTO Y ARCHIVOS =================
 def clave_natural(nombre):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", nombre or "")]
 
@@ -557,6 +610,7 @@ async def _generar_lote_mp3_concurrente(tareas, voz, on_progreso, concurrencia=3
     return estado["ok"], estado["err"]
 
 
+# ================= APLICACIÓN PRINCIPAL =================
 def main(page: ft.Page):
     page.title = "Cómic Studio Unificado"
     page.bgcolor = ft.Colors.BLACK
@@ -607,13 +661,28 @@ def main(page: ft.Page):
                 autoplay=False,
                 volume=1.0,
             )
-            page.overlay.append(audio_player)
+            if hasattr(page, "services") and isinstance(page.services, list):
+                page.services.append(audio_player)
+            else:
+                page.overlay.append(audio_player)
         except Exception:
             audio_player = None
 
     def safe_update():
         try:
             page.update()
+        except Exception:
+            pass
+
+    def run_coro_seguro(coro):
+        if not inspect.iscoroutine(coro):
+            return
+        try:
+            if hasattr(page, "run_task"):
+                async def _wrapper():
+                    await coro
+
+                page.run_task(_wrapper)
         except Exception:
             pass
 
@@ -671,8 +740,7 @@ def main(page: ft.Page):
         try:
             if hasattr(columna_vinetas, "scroll_to"):
                 res = columna_vinetas.scroll_to(offset=off, duration=0)
-                if asyncio.iscoroutine(res):
-                    page.run_task(lambda: res)
+                run_coro_seguro(res)
         except Exception:
             pass
 
@@ -685,9 +753,8 @@ def main(page: ft.Page):
             audio_player.src = ruta_mp3
             audio_player.volume = 0.0 if state["silenciado"] else 1.0
             if hasattr(audio_player, "play"):
-                r = audio_player.play()
-                if asyncio.iscoroutine(r):
-                    page.run_task(lambda: r)
+                res = audio_player.play()
+                run_coro_seguro(res)
             safe_update()
         except Exception:
             pass
@@ -697,9 +764,8 @@ def main(page: ft.Page):
             return
         try:
             if hasattr(audio_player, "stop"):
-                r = audio_player.stop()
-                if asyncio.iscoroutine(r):
-                    page.run_task(lambda: r)
+                res = audio_player.stop()
+                run_coro_seguro(res)
         except Exception:
             pass
 
@@ -708,17 +774,14 @@ def main(page: ft.Page):
             return
         try:
             if pausar and hasattr(audio_player, "pause"):
-                r = audio_player.pause()
-                if asyncio.iscoroutine(r):
-                    page.run_task(lambda: r)
+                res = audio_player.pause()
+                run_coro_seguro(res)
             elif (not pausar) and hasattr(audio_player, "resume"):
-                r = audio_player.resume()
-                if asyncio.iscoroutine(r):
-                    page.run_task(lambda: r)
+                res = audio_player.resume()
+                run_coro_seguro(res)
             elif (not pausar) and hasattr(audio_player, "play"):
-                r = audio_player.play()
-                if asyncio.iscoroutine(r):
-                    page.run_task(lambda: r)
+                res = audio_player.play()
+                run_coro_seguro(res)
         except Exception:
             pass
 
@@ -784,10 +847,10 @@ def main(page: ft.Page):
         spacing=0,
     )
     lbl_estado = ft.Text("Listo", color=ft.Colors.WHITE, size=11)
-    lbl_info_vineta = ft.Text("", color=ft.Colors.AMBER_200, size=11)
+    lbl_info_vineta = ft.Text("", color=ft.Colors.WHITE, size=11)
 
     btn_pausar = ft.Button("Pausar", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.AMBER_800), color=ft.Colors.WHITE)
-    btn_silenciar = ft.Button("Silenciar", bgcolor=ft.Colors.with_opacity(0.82, ft.Colors.GREY_900), color=ft.Colors.WHITE)
+    btn_silenciar = ft.Button("Silenciar", bgcolor=ft.Colors.with_opacity(0.82, ft.Colors.BLACK), color=ft.Colors.WHITE)
     btn_repetir = ft.Button("Repetir", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.BLUE_700), color=ft.Colors.WHITE)
     btn_auto = ft.Button("Auto: OFF", bgcolor=ft.Colors.with_opacity(0.88, ft.Colors.GREEN_700), color=ft.Colors.WHITE)
     btn_pc = ft.Button("P.C.", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.INDIGO_700), color=ft.Colors.WHITE)
@@ -816,7 +879,7 @@ def main(page: ft.Page):
     )
     btn_ver_flotante = ft.Container(
         content=ft.Text("Ver", color=ft.Colors.WHITE, size=11, weight=ft.FontWeight.BOLD),
-        padding=ft.padding.symmetric(horizontal=10, vertical=6),
+        padding=_padding_simetrico(10, 6),
         bgcolor=ft.Colors.with_opacity(0.35, ft.Colors.BLACK),
         border_radius=8,
         left=8,
@@ -825,7 +888,7 @@ def main(page: ft.Page):
     )
     btn_salir_pc_flotante = ft.Container(
         content=ft.Text("Salir P.C.", color=ft.Colors.WHITE, size=11, weight=ft.FontWeight.BOLD),
-        padding=ft.padding.symmetric(horizontal=10, vertical=6),
+        padding=_padding_simetrico(10, 6),
         bgcolor=ft.Colors.with_opacity(0.35, ft.Colors.BLACK),
         border_radius=8,
         right=8,
@@ -861,7 +924,7 @@ def main(page: ft.Page):
             [
                 ft.Button("Imágenes", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.BLUE_800), color=ft.Colors.WHITE, on_click=lambda _e: abrir_selector_imagenes()),
                 ft.Button("Audios", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.GREEN_800), color=ft.Colors.WHITE, on_click=lambda _e: abrir_selector_audios()),
-                ft.Button("Ajustes", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.GREY_800), color=ft.Colors.WHITE, on_click=lambda _e: abrir_menu_ajustes()),
+                ft.Button("Ajustes", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.BLACK), color=ft.Colors.WHITE, on_click=lambda _e: abrir_menu_ajustes()),
                 lbl_estado,
             ],
             spacing=4,
@@ -1047,7 +1110,9 @@ def main(page: ft.Page):
                 pass
             try:
                 if hasattr(txt_guion, "focus"):
-                    await txt_guion.focus()
+                    res_f = txt_guion.focus()
+                    if inspect.iscoroutine(res_f):
+                        await res_f
             except Exception:
                 pass
             lbl_gen_estado.value = "Mantén presionado el cuadro y toca Pegar."
@@ -1056,8 +1121,18 @@ def main(page: ft.Page):
         try:
             if hasattr(page, "get_clipboard"):
                 res = page.get_clipboard()
-                if asyncio.iscoroutine(res):
-                    page.run_task(_leer_async)
+                if inspect.iscoroutine(res):
+                    async def _wrapper_clip():
+                        try:
+                            val = await res
+                            if _aplicar_texto(val):
+                                return
+                        except Exception:
+                            pass
+                        lbl_gen_estado.value = "Mantén presionado el cuadro y toca Pegar."
+                        safe_update()
+
+                    page.run_task(_wrapper_clip)
                     return
                 if _aplicar_texto(res):
                     return
@@ -1066,7 +1141,8 @@ def main(page: ft.Page):
 
         try:
             if hasattr(txt_guion, "focus"):
-                txt_guion.focus()
+                res_f = txt_guion.focus()
+                run_coro_seguro(res_f)
         except Exception:
             pass
         lbl_gen_estado.value = "Mantén presionado el cuadro y toca Pegar."
@@ -1212,7 +1288,7 @@ def main(page: ft.Page):
         state["auto_modo"] = False
         state["stop_loop"].set()
         if reset_btn:
-            btn_auto.text = "Auto: OFF"
+            _set_btn_text(btn_auto, "Auto: OFF")
 
     def resolver_audio_vineta(idx):
         if not (0 <= idx < len(state["imagenes"])):
@@ -1307,8 +1383,8 @@ def main(page: ft.Page):
         state["pausado_manual"] = False
 
         ui_call(lambda: (
-            setattr(btn_auto, "text", "Auto: ON"),
-            setattr(btn_pausar, "text", "Pausar"),
+            _set_btn_text(btn_auto, "Auto: ON"),
+            _set_btn_text(btn_pausar, "Pausar"),
         ))
 
         def _runner():
@@ -1381,7 +1457,7 @@ def main(page: ft.Page):
             def _fin_ciclo():
                 if state["activo_id"] == my_id:
                     state["auto_modo"] = False
-                    btn_auto.text = "Auto: OFF"
+                    _set_btn_text(btn_auto, "Auto: OFF")
                     lbl_info_vineta.value = "Fin del recorrido automático"
 
             ui_call(_fin_ciclo)
@@ -1402,14 +1478,14 @@ def main(page: ft.Page):
 
     def toggle_pausa(_e=None):
         state["pausado_manual"] = not state["pausado_manual"]
-        btn_pausar.text = "Reanudar" if state["pausado_manual"] else "Pausar"
+        _set_btn_text(btn_pausar, "Reanudar" if state["pausado_manual"] else "Pausar")
         pausar_o_reanudar_audio(state["pausado_manual"])
         lbl_info_vineta.value = "Pausado" if state["pausado_manual"] else "Reanudado"
         safe_update()
 
     def toggle_silenciar(_e=None):
         state["silenciado"] = not state["silenciado"]
-        btn_silenciar.text = "Con sonido" if state["silenciado"] else "Silenciar"
+        _set_btn_text(btn_silenciar, "Con sonido" if state["silenciado"] else "Silenciar")
         if audio_player is not None:
             try:
                 audio_player.volume = 0.0 if state["silenciado"] else 1.0
@@ -1441,7 +1517,7 @@ def main(page: ft.Page):
 
     def alternar_pantalla_completa(_e=None):
         state["pantalla_completa"] = not state["pantalla_completa"]
-        btn_pc.text = "Salir P.C." if state["pantalla_completa"] else "P.C."
+        _set_btn_text(btn_pc, "Salir P.C." if state["pantalla_completa"] else "P.C.")
         try:
             if hasattr(page, "window") and page.window is not None:
                 page.window.full_screen = state["pantalla_completa"]
@@ -1795,4 +1871,7 @@ def main(page: ft.Page):
 
 
 if __name__ == "__main__":
-    ft.run(main)
+    if hasattr(ft, "run"):
+        ft.run(main)
+    else:
+        ft.app(target=main)
