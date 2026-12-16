@@ -19,7 +19,10 @@ def listar_carpetas_mangas():
     try:
         items = os.listdir(RUTA_MANGAS)
     except PermissionError as e:
-        return [], f"Sin permiso para leer Mangas: {e}"
+        return [], (
+            f"Sin permiso para leer {RUTA_MANGAS}. "
+            "Ve a Ajustes del celular > Aplicaciones > tu app > Permisos / Archivos y multimedia y activa el acceso."
+        )
     except OSError as e:
         return [], f"Error al leer Mangas: {e}"
 
@@ -43,8 +46,11 @@ def listar_imagenes_en_carpeta(ruta_carpeta):
     archivos_directos = []
     try:
         items = os.listdir(ruta_carpeta)
-    except PermissionError as e:
-        return [], f"Permiso denegado al abrir la carpeta ({e})"
+    except PermissionError:
+        return [], (
+            "Permiso denegado al abrir la carpeta. "
+            "Activa el permiso de archivos de la app en Ajustes del celular y toca Recargar."
+        )
     except OSError as e:
         return [], f"Error leyendo carpeta ({e})"
 
@@ -73,8 +79,11 @@ def listar_imagenes_en_carpeta(ruta_carpeta):
             for nombre in archivos:
                 if nombre.lower().endswith(EXTENSIONES_IMG):
                     archivos_subcarpetas.append(os.path.join(raiz, nombre))
-    except PermissionError as e:
-        return [], f"Permiso denegado en subcarpetas ({e})"
+    except PermissionError:
+        return [], (
+            "Permiso denegado en subcarpetas. "
+            "Activa el permiso de archivos en Ajustes del celular y toca Recargar."
+        )
     except OSError as e:
         return [], f"Error recorriendo subcarpetas ({e})"
 
@@ -95,9 +104,6 @@ def main(page: ft.Page):
     page.title = "Lector de Cómics"
     page.bgcolor = ft.Colors.BLACK
     page.padding = 0
-
-    perm_handler = ft.PermissionHandler()
-    page.overlay.append(perm_handler)
 
     carpeta_seleccionada = {"nombre": None}
 
@@ -126,7 +132,7 @@ def main(page: ft.Page):
             return
 
         if not imgs:
-            lbl_estado.value = f"{nombre_carpeta}: 0 imágenes (revisa si hay .png/.jpg/.webp)"
+            lbl_estado.value = f"{nombre_carpeta}: 0 imágenes"
             page.update()
             return
 
@@ -160,47 +166,8 @@ def main(page: ft.Page):
                 cargar_carpeta(carpeta_seleccionada["nombre"])
         page.update()
 
-    async def solicitar_permisos_almacenamiento(_e=None):
-        try:
-            # Intenta solicitar permisos estándar primero
-            for p_type in (
-                ft.PermissionType.STORAGE,
-                ft.PermissionType.PHOTOS,
-            ):
-                try:
-                    await perm_handler.request_permission(p_type)
-                except Exception:
-                    pass
-
-            # Verifica si ya tenemos acceso de todos los archivos
-            estado_manage = None
-            try:
-                estado_manage = await perm_handler.check_permission(
-                    ft.PermissionType.MANAGE_EXTERNAL_STORAGE
-                )
-            except Exception:
-                pass
-
-            if estado_manage != ft.PermissionStatus.GRANTED:
-                lbl_estado.value = (
-                    "Activa 'Permitir administrar todos los archivos' en Ajustes y vuelve aquí."
-                )
-                page.update()
-                try:
-                    await perm_handler.open_app_settings()
-                except Exception:
-                    pass
-        except Exception as ex:
-            lbl_estado.value = f"Error al pedir permisos: {ex}"
-
-        refrescar_carpetas()
-
-    btn_permisos = ft.Button(
-        content=ft.Text("Permiso Almacenamiento"),
-        on_click=solicitar_permisos_almacenamiento,
-    )
     btn_recargar = ft.Button(
-        content=ft.Text("Recargar"),
+        content=ft.Text("Recargar carpetas"),
         on_click=lambda _e: refrescar_carpetas(),
     )
 
@@ -213,11 +180,7 @@ def main(page: ft.Page):
             expand=True,
             spacing=8,
             controls=[
-                ft.Row(
-                    scroll=ft.ScrollMode.AUTO,
-                    spacing=8,
-                    controls=[btn_permisos, btn_recargar],
-                ),
+                btn_recargar,
                 fila_carpetas,
                 lbl_estado,
                 lista_imagenes,
@@ -231,9 +194,6 @@ def main(page: ft.Page):
             content=contenido,
         )
     )
-
-    # Pedir permisos automáticamente al iniciar
-    page.run_task(solicitar_permisos_almacenamiento)
 
 
 ft.run(main)
