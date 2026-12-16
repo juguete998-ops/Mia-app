@@ -195,7 +195,9 @@ def _limpiar_bloque_sep(buf):
 
 
 def separar_guion_en_dos_listas(texto):
+    """Separa bloques de guion conservando múltiples diálogos por misma Imagen N."""
     vinetas, bloques, vacios, previo, buf = [], [], [], [], []
+    conteo_img = {}
     for linea in (texto or "").splitlines():
         m = RE_ROTULO_SEP.match(linea)
         if m:
@@ -208,7 +210,11 @@ def separar_guion_en_dos_listas(texto):
                     vacios.append(vinetas[-1])
             elif b:
                 previo.append(b)
-            vinetas.append(f"{PREFIJO_VINETA}_{int(m.group(1)):0{DIGITOS_VINETA}d}")
+            num_img = int(m.group(1))
+            conteo_img[num_img] = conteo_img.get(num_img, 0) + 1
+            sub_idx = conteo_img[num_img]
+            etiqueta = f"{PREFIJO_VINETA}_{num_img:0{DIGITOS_VINETA}d}_p{sub_idx}"
+            vinetas.append(etiqueta)
         else:
             buf.append(linea.rstrip())
 
@@ -337,9 +343,9 @@ def leer_tareas_desde_archivos_guardados(ruta_vinetas, ruta_dialogos, carpeta_ou
             num_img = extraer_numero_de_nombre(stem_vin) or (idx + 1)
         else:
             num_img = idx + 1
-            stem_vin = f"{PREFIJO_VINETA}_{num_img:0{DIGITOS_VINETA}d}"
+            stem_vin = f"{PREFIJO_VINETA}_{num_img:0{DIGITOS_VINETA}d}_p{idx + 1}"
 
-        nombre_mp3 = f"{stem_vin}.mp3"
+        nombre_mp3 = f"{sanear_nombre(stem_vin)}.mp3"
         ruta_mp3 = os.path.join(carpeta_out, nombre_mp3) if carpeta_out else nombre_mp3
         textos_por_stem[stem_vin.lower()] = texto_tts
         textos_por_stem[normalizar_clave_stem(stem_vin)] = texto_tts
@@ -373,7 +379,7 @@ def renombrar_audios_con_txt_vinetas(carpeta_audios, ruta_txt_vinetas):
 
     pares = list(zip(
         audios,
-        [f"{sanear_nombre(n) if not n.startswith('viñeta_') else n}.mp3" for n in nombres_destino],
+        [f"{sanear_nombre(n)}.mp3" for n in nombres_destino],
     ))
     temporales, ok = [], 0
     for idx, (viejo, nuevo) in enumerate(pares):
@@ -606,9 +612,11 @@ def listar_imagenes(carpeta):
 
 
 def cargar_mapa_audios_por_nombre(carpeta_audio):
-    por_stem, por_num = {}, {}
+    """Devuelve (por_stem, por_lista_num) conservando múltiples audios por imagen."""
+    por_stem = {}
+    por_lista_num = {}
     if not carpeta_audio or not os.path.exists(carpeta_audio):
-        return por_stem, por_num
+        return por_stem, por_lista_num
     try:
         archivos = sorted(
             [
@@ -626,11 +634,11 @@ def cargar_mapa_audios_por_nombre(carpeta_audio):
             if stem_norm and stem_norm not in por_stem:
                 por_stem[stem_norm] = ruta
             num = extraer_numero_de_nombre(f)
-            if num is not None and num not in por_num:
-                por_num[num] = ruta
+            if num is not None:
+                por_lista_num.setdefault(num, []).append(ruta)
     except Exception:
         pass
-    return por_stem, por_num
+    return por_stem, por_lista_num
 
 
 async def _generar_lote_mp3_concurrente(tareas, voz, on_progreso, concurrencia=3):
@@ -806,7 +814,7 @@ def main(page: ft.Page):
                 break
         return max(0, min(total - 1, elegido))
 
-    def _enviar_offset_scroll_sin_rebote(off_px):
+    def _fijar_scroll_directo(off_px):
         total_h = sum(state["alturas_imgs"]) if state["alturas_imgs"] else 0.0
         max_off = max(0.0, total_h - alto_util_pantalla())
         off = max(0.0, min(max_off, float(off_px)))
@@ -819,7 +827,7 @@ def main(page: ft.Page):
             pass
 
     def aplicar_offset_scroll(nuevo_offset_px, actualizar_ui=True):
-        _enviar_offset_scroll_sin_rebote(nuevo_offset_px)
+        _fijar_scroll_directo(nuevo_offset_px)
         if actualizar_ui:
             safe_update()
 
@@ -864,7 +872,38 @@ def main(page: ft.Page):
         except Exception:
             pass
 
-    def duracion_para_vineta(ruta_mp3, idx):
+    def resolver_audios_vineta(idx):
+        """Devuelve una lista ordenada de rutas .mp3 correspondientes a la imagen idx."""
+        if not (0 <= idx < len(state["imagenes"])):
+            return []
+        nom = os.path.basename(state["imagenes"][idx])
+        stem_raw = os.path.splitext(nom)[0].strip().lower()
+        stem_norm = normalizar_clave_stem(stem_raw)
+        num = extraer_numero_de_nombre(nom)
+
+        if state["modo_estricto_nombre"]:
+            ruta = state["audios_por_stem"].get(stem_raw) or state["audios_por_stem"].get(stem_norm)
+            return [ruta] if (ruta and os.path.isfile(ruta)) else []
+
+        if num is not None and num in state["audios_por_num"]:
+            rutas = [r for r in state["audios_por_num"][num] if r and os.path.isfile(r)]
+            if rutas:
+                return rutas
+
+        ruta = state["audios_por_stem"].get(stem_raw) or state["audios_por_stem"].get(stem_norm)
+        return [ruta] if (ruta and os.path.isfile(ruta)) else []
+
+    def duracion_para_audios(rutas_mp3, idx):
+        if rutas_mp3:
+            total_s = 0.0
+            for r_mp3 in rutas_mp3:
+                try:
+                    tam = os.path.getsize(r_mp3)
+                    total_s += max(1.6, min(28.0, tam / 14000.0))
+                except Exception:
+                    total_s += 2.2
+            return total_s
+
         texto = ""
         if 0 <= idx < len(state["imagenes"]):
             base = os.path.splitext(os.path.basename(state["imagenes"][idx]))[0].strip().lower()
@@ -876,12 +915,6 @@ def main(page: ft.Page):
         if texto:
             palabras = max(1, len(texto.split()))
             return max(2.0, min(35.0, palabras / 2.4))
-        if ruta_mp3 and os.path.isfile(ruta_mp3):
-            try:
-                tam = os.path.getsize(ruta_mp3)
-                return max(1.8, min(30.0, tam / 14000.0))
-            except Exception:
-                pass
         return state["segundos_sin_audio"]
 
     # ---------- CONTROLES VISTA 1 ----------
@@ -1276,7 +1309,7 @@ def main(page: ft.Page):
             return
         refrescar_nombres(seleccionar=nombre_proy)
         aviso = f" ({len(vacios)} sin texto)" if vacios else ""
-        lbl_gen_estado.value = f"Guardados [{nombre_proy}]: {len(vinetas)} viñetas / {len(bloques)} diálogos{aviso}"
+        lbl_gen_estado.value = f"Guardados [{nombre_proy}]: {len(vinetas)} bloques / {len(bloques)} diálogos{aviso}"
         safe_update()
 
     def solo_renombrar(_e=None):
@@ -1381,84 +1414,106 @@ def main(page: ft.Page):
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    # ---------- AUDIO + SCROLL + MODO AUTOMÁTICO ----------
+    # ---------- AUDIO + SCROLL SUAVE + MODO AUTOMÁTICO ----------
     def detener_automatizacion(reset_btn=True):
         state["auto_modo"] = False
         state["stop_loop"].set()
         if reset_btn:
             _set_btn_text(btn_auto, "Auto: OFF")
 
-    def resolver_audio_vineta(idx):
-        if not (0 <= idx < len(state["imagenes"])):
-            return None
-        nom = os.path.basename(state["imagenes"][idx])
-        stem_raw = os.path.splitext(nom)[0].strip().lower()
-        stem_norm = normalizar_clave_stem(stem_raw)
-        num = extraer_numero_de_nombre(nom)
-        if state["modo_estricto_nombre"]:
-            ruta = state["audios_por_stem"].get(stem_raw) or state["audios_por_stem"].get(stem_norm)
-            return ruta if (ruta and os.path.isfile(ruta)) else None
-        ruta = state["audios_por_stem"].get(stem_raw) or state["audios_por_stem"].get(stem_norm)
-        if not ruta and num is not None:
-            ruta = state["audios_por_num"].get(num)
-        return ruta if (ruta and os.path.isfile(ruta)) else None
+    def _limitar_offset(off_px):
+        total_h = sum(state["alturas_imgs"]) if state["alturas_imgs"] else 0.0
+        max_off = max(0.0, total_h - alto_util_pantalla())
+        return max(0.0, min(max_off, float(off_px)))
 
-    def esperar_con_pausa(segundos, ev):
+    async def _deslizar_suave_async(destino_px, velocidad_px_seg, ev):
+        actual = float(state["offset_actual_px"])
+        objetivo = _limitar_offset(destino_px)
+        diff = objetivo - actual
+        if abs(diff) < 1.0:
+            state["offset_actual_px"] = objetivo
+            return
+
+        vel = max(35.0, float(velocidad_px_seg))
+        dt = 0.016
+        paso_max = vel * dt
+        pos = actual
+
+        while not ev.is_set():
+            while state["pausado_manual"] and not ev.is_set():
+                await asyncio.sleep(0.05)
+            if ev.is_set():
+                break
+
+            restante = objetivo - pos
+            if abs(restante) <= paso_max:
+                pos = objetivo
+                state["offset_actual_px"] = pos
+                try:
+                    if hasattr(columna_vinetas, "scroll_to"):
+                        res = columna_vinetas.scroll_to(offset=pos, duration=0)
+                        if inspect.iscoroutine(res):
+                            await res
+                except Exception:
+                    pass
+                break
+
+            pos += paso_max if restante > 0 else -paso_max
+            state["offset_actual_px"] = pos
+            try:
+                if hasattr(columna_vinetas, "scroll_to"):
+                    res = columna_vinetas.scroll_to(offset=pos, duration=0)
+                    if inspect.iscoroutine(res):
+                        await res
+            except Exception:
+                pass
+            await asyncio.sleep(dt)
+
+    async def _esperar_async(segundos, ev):
         restante = max(0.0, float(segundos))
         while restante > 0.0 and not ev.is_set():
             while state["pausado_manual"] and not ev.is_set():
-                time.sleep(0.08)
-            dt = min(0.07, restante)
-            time.sleep(dt)
-            restante -= dt
-
-    def deslizar_suave_px(destino_px, velocidad_px_seg, ev):
-        actual = state["offset_actual_px"]
-        diff = float(destino_px) - actual
-        if abs(diff) < 1.5:
-            ui_call(lambda: _enviar_offset_scroll_sin_rebote(destino_px), do_update=False)
-            return
-        vel = max(40.0, float(velocidad_px_seg))
-        dt = 0.07
-        paso = vel * dt
-        while not ev.is_set():
-            while state["pausado_manual"] and not ev.is_set():
-                time.sleep(0.08)
-            actual = state["offset_actual_px"]
-            restante_diff = float(destino_px) - actual
-            if abs(restante_diff) <= paso:
-                ui_call(lambda: _enviar_offset_scroll_sin_rebote(destino_px), do_update=False)
+                await asyncio.sleep(0.06)
+            if ev.is_set():
                 break
-            nuevo = actual + (paso if restante_diff > 0 else -paso)
-            ui_call(lambda val=nuevo: _enviar_offset_scroll_sin_rebote(val), do_update=False)
-            time.sleep(dt)
+            dt = min(0.05, restante)
+            await asyncio.sleep(dt)
+            restante -= dt
 
     def preparar_vineta_y_audio(idx, reproducir_sonido=True):
         total = len(state["imagenes"])
         if total == 0:
-            return None, 0.0
+            return [], 0.0
         idx = max(0, min(total - 1, idx))
         state["indice_actual"] = idx
         recalcular_alturas_y_posiciones()
         top_px = state["posiciones_y_top"][idx] if idx < len(state["posiciones_y_top"]) else 0.0
-        aplicar_offset_scroll(top_px, actualizar_ui=False)
+        top_acotado = _limitar_offset(top_px)
+        state["offset_actual_px"] = top_acotado
+        try:
+            if hasattr(columna_vinetas, "scroll_to"):
+                res = columna_vinetas.scroll_to(offset=top_acotado, duration=0)
+                run_coro_seguro(res)
+        except Exception:
+            pass
 
-        ruta_aud = resolver_audio_vineta(idx)
-        dur_dialogo = duracion_para_vineta(ruta_aud, idx)
-        dur_total = dur_dialogo + (state["segundos_post_audio"] if ruta_aud else 0.0)
+        rutas_aud = resolver_audios_vineta(idx)
+        dur_dialogo = duracion_para_audios(rutas_aud, idx)
+        dur_total = dur_dialogo + (state["segundos_post_audio"] if rutas_aud else 0.0)
 
         lbl_estado.value = f"{idx + 1}/{total}"
-        if ruta_aud:
-            lbl_info_vineta.value = f"V.{idx + 1}/{total} • {os.path.basename(ruta_aud)} (~{dur_total:.1f}s)"
+        if rutas_aud:
+            n_aud = len(rutas_aud)
+            lbl_info_vineta.value = f"V.{idx + 1}/{total} • {n_aud} audio(s) (~{dur_total:.1f}s)"
             if reproducir_sonido:
                 detener_audio()
-                reproducir_audio_archivo(ruta_aud)
+                reproducir_audio_archivo(rutas_aud[0])
         else:
             lbl_info_vineta.value = f"V.{idx + 1}/{total} • Sin audio (~{dur_total:.1f}s)"
             if reproducir_sonido:
                 detener_audio()
 
-        return ruta_aud, dur_total
+        return rutas_aud, dur_total
 
     def ir_a_vineta_manual(idx):
         total = len(state["imagenes"])
@@ -1472,7 +1527,6 @@ def main(page: ft.Page):
             safe_update()
 
     def _secuencia_movimientos_larga():
-        # Siempre baja hasta abajo en la imagen larga y luego ejecuta los pasos añadidos
         base_pasos = list(state["pasos_larga"] or ["abajo"])
         if not base_pasos or base_pasos[0] != "abajo":
             secuencia_una_vez = ["abajo"] + base_pasos
@@ -1492,95 +1546,113 @@ def main(page: ft.Page):
 
         recalcular_alturas_y_posiciones()
         idx_arranque = max(0, min(len(state["imagenes"]) - 1, int(inicio_idx)))
+        state["indice_actual"] = idx_arranque
 
-        ui_call(lambda: (
-            _set_btn_text(btn_auto, "Auto: ON"),
-            _set_btn_text(btn_pausar, "Pausar"),
-        ))
+        _set_btn_text(btn_auto, "Auto: ON")
+        _set_btn_text(btn_pausar, "Pausar")
+        safe_update()
 
-        def _runner():
+        async def _runner_async():
             total = len(state["imagenes"])
-            for idx in range(idx_arranque, total):
-                if ev.is_set() or state["activo_id"] != my_id:
-                    break
-
-                def _prep(i=idx):
-                    recalcular_alturas_y_posiciones()
-                    top_i = state["posiciones_y_top"][i] if i < len(state["posiciones_y_top"]) else 0.0
-                    state["indice_actual"] = i
-                    _enviar_offset_scroll_sin_rebote(top_i)
-                    r_aud = resolver_audio_vineta(i)
-                    d_tot = duracion_para_vineta(r_aud, i) + (state["segundos_post_audio"] if r_aud else 0.0)
-                    lbl_estado.value = f"{i + 1}/{total}"
-                    if r_aud:
-                        lbl_info_vineta.value = f"V.{i + 1}/{total} • {os.path.basename(r_aud)} (~{d_tot:.1f}s)"
-                        detener_audio()
-                        reproducir_audio_archivo(r_aud)
-                    else:
-                        lbl_info_vineta.value = f"V.{i + 1}/{total} • Sin audio (~{d_tot:.1f}s)"
-                        detener_audio()
-
-                ui_call(_prep)
-                time.sleep(0.10)
-
-                top_img = state["posiciones_y_top"][idx] if idx < len(state["posiciones_y_top"]) else 0.0
-                alto_img = state["alturas_imgs"][idx] if idx < len(state["alturas_imgs"]) else alto_util_pantalla()
-                alto_vis = alto_util_pantalla()
-                exceso_px = max(0.0, alto_img - alto_vis)
-
-                ruta_aud = resolver_audio_vineta(idx)
-                dur_total = duracion_para_vineta(ruta_aud, idx) + (state["segundos_post_audio"] if ruta_aud else 0.0)
-                t_inicio = time.monotonic()
-
-                # Carril exclusivo para imágenes largas: anula el avance general hasta completar sus movimientos
-                if exceso_px > 20.0:
-                    esperar_con_pausa(state["segundos_quieta_arriba"], ev)
+            try:
+                for idx in range(idx_arranque, total):
                     if ev.is_set() or state["activo_id"] != my_id:
                         break
-                    pasos = _secuencia_movimientos_larga()
-                    vel_larga_px = max(50.0, state["vel_comic_px"] * state["factor_larga"])
-                    for p in pasos:
+
+                    recalcular_alturas_y_posiciones()
+                    top_img = _limitar_offset(
+                        state["posiciones_y_top"][idx] if idx < len(state["posiciones_y_top"]) else 0.0
+                    )
+                    state["indice_actual"] = idx
+                    state["offset_actual_px"] = top_img
+
+                    rutas_aud = resolver_audios_vineta(idx)
+                    dur_total = duracion_para_audios(rutas_aud, idx) + (
+                        state["segundos_post_audio"] if rutas_aud else 0.0
+                    )
+                    lbl_estado.value = f"{idx + 1}/{total}"
+                    if rutas_aud:
+                        lbl_info_vineta.value = (
+                            f"V.{idx + 1}/{total} • {len(rutas_aud)} audio(s) (~{dur_total:.1f}s)"
+                        )
+                    else:
+                        lbl_info_vineta.value = f"V.{idx + 1}/{total} • Sin audio (~{dur_total:.1f}s)"
+
+                    try:
+                        if hasattr(columna_vinetas, "scroll_to"):
+                            res = columna_vinetas.scroll_to(offset=top_img, duration=0)
+                            if inspect.iscoroutine(res):
+                                await res
+                    except Exception:
+                        pass
+                    safe_update()
+
+                    if rutas_aud:
+                        for r_mp3 in rutas_aud:
+                            if ev.is_set() or state["activo_id"] != my_id:
+                                break
+                            detener_audio()
+                            reproducir_audio_archivo(r_mp3)
+                            try:
+                                dur_uno = max(1.5, min(28.0, os.path.getsize(r_mp3) / 14000.0))
+                            except Exception:
+                                dur_uno = 2.2
+                            await _esperar_async(dur_uno, ev)
+
+                    alto_img = state["alturas_imgs"][idx] if idx < len(state["alturas_imgs"]) else alto_util_pantalla()
+                    alto_vis = alto_util_pantalla()
+                    exceso_px = max(0.0, alto_img - alto_vis)
+
+                    if exceso_px > 20.0:
+                        await _esperar_async(state["segundos_quieta_arriba"], ev)
                         if ev.is_set() or state["activo_id"] != my_id:
                             break
-                        if p == "abajo":
-                            deslizar_suave_px(top_img + exceso_px, vel_larga_px, ev)
-                            esperar_con_pausa(state["segundos_quieta_abajo"], ev)
-                        elif p == "centro":
-                            deslizar_suave_px(top_img + (exceso_px * 0.5), vel_larga_px, ev)
-                            esperar_con_pausa(state["segundos_quieta_centro"], ev)
-                        else:
-                            deslizar_suave_px(top_img, vel_larga_px, ev)
-                            esperar_con_pausa(state["segundos_quieta_arriba"], ev)
+                        pasos = _secuencia_movimientos_larga()
+                        vel_larga_px = max(45.0, state["vel_comic_px"] * state["factor_larga"])
+                        for p in pasos:
+                            if ev.is_set() or state["activo_id"] != my_id:
+                                break
+                            if p == "abajo":
+                                await _deslizar_suave_async(top_img + exceso_px, vel_larga_px, ev)
+                                await _esperar_async(state["segundos_quieta_abajo"], ev)
+                            elif p == "centro":
+                                await _deslizar_suave_async(top_img + (exceso_px * 0.5), vel_larga_px, ev)
+                                await _esperar_async(state["segundos_quieta_centro"], ev)
+                            else:
+                                await _deslizar_suave_async(top_img, vel_larga_px, ev)
+                                await _esperar_async(state["segundos_quieta_arriba"], ev)
 
-                    transcurrido = time.monotonic() - t_inicio
-                    restante_audio = max(0.0, min(dur_total - transcurrido, 6.0))
-                    if restante_audio > 0.0:
-                        esperar_con_pausa(restante_audio, ev)
-                else:
-                    esperar_con_pausa(dur_total, ev)
+                        if state["segundos_post_audio"] > 0.0 and not ev.is_set():
+                            await _esperar_async(state["segundos_post_audio"], ev)
+                    else:
+                        if not rutas_aud:
+                            await _esperar_async(state["segundos_sin_audio"], ev)
+                        elif state["segundos_post_audio"] > 0.0:
+                            await _esperar_async(state["segundos_post_audio"], ev)
 
-                if ev.is_set() or state["activo_id"] != my_id:
-                    break
+                    if ev.is_set() or state["activo_id"] != my_id:
+                        break
 
-                # Avance a la siguiente imagen solo después de concluir la imagen actual
-                if idx + 1 < total:
-                    sig_idx = idx + 1
-                    sig_top = state["posiciones_y_top"][sig_idx] if sig_idx < len(state["posiciones_y_top"]) else top_img + alto_img
-                    deslizar_suave_px(sig_top, max(120.0, state["vel_comic_px"]), ev)
-                    ui_call(lambda n_i=sig_idx: (
-                        state.update({"indice_actual": n_i}),
-                        setattr(lbl_estado, "value", f"{n_i + 1}/{total}"),
-                    ))
-
-            def _fin_ciclo():
+                    if idx + 1 < total:
+                        sig_idx = idx + 1
+                        sig_top = _limitar_offset(
+                            state["posiciones_y_top"][sig_idx]
+                            if sig_idx < len(state["posiciones_y_top"])
+                            else top_img + alto_img
+                        )
+                        await _deslizar_suave_async(sig_top, max(80.0, state["vel_comic_px"]), ev)
+                        state["indice_actual"] = sig_idx
+                        lbl_estado.value = f"{sig_idx + 1}/{total}"
+                        safe_update()
+            finally:
                 if state["activo_id"] == my_id:
                     state["auto_modo"] = False
                     _set_btn_text(btn_auto, "Auto: OFF")
-                    lbl_info_vineta.value = f"Completado ({total}/{total} imágenes)"
+                    if not ev.is_set():
+                        lbl_info_vineta.value = f"Completado ({total}/{total} imágenes)"
+                    safe_update()
 
-            ui_call(_fin_ciclo)
-
-        threading.Thread(target=_runner, daemon=True).start()
+        run_coro_seguro(_runner_async())
 
     def toggle_auto(_e=None):
         if not state["imagenes"]:
@@ -1595,6 +1667,10 @@ def main(page: ft.Page):
             recalcular_alturas_y_posiciones()
             idx_visible = detectar_indice_visible()
             state["indice_actual"] = idx_visible
+            top_visible = _limitar_offset(
+                state["posiciones_y_top"][idx_visible] if idx_visible < len(state["posiciones_y_top"]) else 0.0
+            )
+            state["offset_actual_px"] = top_visible
             ciclo_automatico(idx_visible)
 
     def toggle_pausa(_e=None):
@@ -1697,7 +1773,7 @@ def main(page: ft.Page):
         state["audios_por_stem"], state["audios_por_num"] = cargar_mapa_audios_por_nombre(carpeta_aud)
         nombre_proy = os.path.basename(os.path.normpath(carpeta_aud))
         cargar_dialogos_si_existen(nombre_proy)
-        total_aud = len(state["audios_por_num"]) or len(state["audios_por_stem"])
+        total_aud = sum(len(v) for v in state["audios_por_num"].values()) or len(state["audios_por_stem"])
         if notificar:
             lbl_info_vineta.value = f"{len(state['imagenes'])} imgs • {total_aud} aud ({nombre_proy})"
         safe_update()
