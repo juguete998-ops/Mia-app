@@ -87,24 +87,19 @@ RE_ROTULO_SEP = re.compile(
 
 GUIA_INFORMACION = [
     (
-        "1. Permisos en Android",
-        "Para leer y guardar archivos en /storage/emulated/0/Download/Mangas, activa 'Acceso a todos los archivos' "
-        "para esta app en Ajustes del teléfono > Aplicaciones > Permisos.",
+        "1. Permiso de archivos en Android",
+        "Si no aparece el cuadro de permiso al abrir, ve a Ajustes del teléfono > Aplicaciones > tu app > "
+        "Permisos y activa 'Acceso a todos los archivos' (o Archivos y multimedia). Luego toca Recargar.",
     ),
     (
-        "2. Automático (OFF / ON)",
-        "Con 'Automático: ON', avanza de viñeta en viñeta desde la imagen actual, aplica los tiempos de audio/pausa "
-        "y desliza automáticamente. Al ponerlo en OFF detiene el avance automático.",
+        "2. Guardar y cargar guiones .txt",
+        "Al separar o generar audios, el texto también se guarda en /storage/emulated/0/Download/Mangas/guiones/<proyecto>.txt "
+        "para que luego puedas abrirlo desde 'Guión .txt' y generar con otra voz.",
     ),
     (
-        "3. Separar en 2 TXT y Generar Audios",
-        "En '1. Guion y Audios' puedes pegar o cargar un .txt, separar en Vinetas y Dialogos, convertir tartamudeo "
-        "y generar los .mp3 con edge-tts en Download/Mangas/audios_generados/<proyecto>.",
-    ),
-    (
-        "4. Ajustes cómic y Ajustes largas",
-        "Configura velocidad del cómic, espera tras audio, pausa sin audio, enlace por Nº o nombre exacto "
-        "y la secuencia de pasos (Abajo, Centro, Arriba, repeticiones y pausas) para imágenes largas.",
+        "3. Lector, Automático y Pantalla Completa",
+        "Usa '< Anterior' y 'Siguiente >' para moverte entre viñetas, 'Automático: ON/OFF' para avanzar solo, "
+        "'P. Completa' para ocultar barras y '1. Guion y Audios' para volver cuando quieras.",
     ),
 ]
 
@@ -185,6 +180,17 @@ def guardar_lista_txt(ruta, elementos):
             f.write("")
         f.flush()
         os.fsync(f.fileno())
+
+
+def guardar_guion_txt_respaldo(texto_guion, nombre_proyecto):
+    nombre_limpio = sanear_nombre(nombre_proyecto)
+    os.makedirs(CARPETA_GUIONES, exist_ok=True)
+    ruta_guion = os.path.join(CARPETA_GUIONES, f"{nombre_limpio}.txt")
+    with open(ruta_guion, "w", encoding="utf-8", newline="\n") as f:
+        f.write((texto_guion or "").strip() + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    return ruta_guion
 
 
 def ejecutar_separador_archivos(texto_guion, nombre_proyecto):
@@ -678,7 +684,7 @@ def main(page: ft.Page):
     )
     txt_guion = ft.TextField(
         value="",
-        hint_text="Pega aquí tu guion con 'Imagen 1', 'Imagen 3'... Guarda Vinetas y Dialogos y genera audios con edge-tts.",
+        hint_text="Pega o escribe aquí tu guion con 'Imagen 1', 'Imagen 3'... Se guardará como .txt, separará en 2 TXT y generará audios con edge-tts.",
         multiline=True,
         min_lines=6,
         max_lines=10,
@@ -692,7 +698,7 @@ def main(page: ft.Page):
         size=12,
     )
     btn_generar = ft.Button(
-        "TODO EN UNO: Guardar 2 TXT -> Leer Dialogos -> Generar Audios",
+        "TODO EN UNO: Guardar TXT + 2 TXT -> Generar Audios",
         bgcolor=ft.Colors.GREEN_700,
         color=ft.Colors.WHITE,
     )
@@ -712,6 +718,7 @@ def main(page: ft.Page):
     btn_auto = ft.Button("Automático: OFF", bgcolor=ft.Colors.GREEN_700, color=ft.Colors.WHITE)
     btn_pc = ft.Button("P. Completa", bgcolor=ft.Colors.INDIGO_700, color=ft.Colors.WHITE)
     btn_ocultar = ft.Button("Ocultar", bgcolor=ft.Colors.GREY_900, color=ft.Colors.WHITE)
+    btn_volver_guion = ft.Button("Ir a Guion", bgcolor=ft.Colors.TEAL_700, color=ft.Colors.WHITE)
     btn_ver_flotante = ft.Button(
         "Ver",
         bgcolor=ft.Colors.BLACK_54,
@@ -722,8 +729,8 @@ def main(page: ft.Page):
     panel_controles_lector = ft.Column(
         spacing=4,
         controls=[
-            ft.Row([btn_pausar, btn_silenciar, btn_repetir], spacing=4, run_spacing=4),
-            ft.Row([btn_auto, btn_pc, btn_ocultar], spacing=4, run_spacing=4),
+            ft.Row([btn_pausar, btn_silenciar, btn_repetir], spacing=4, run_spacing=4, wrap=True),
+            ft.Row([btn_auto, btn_pc, btn_ocultar, btn_volver_guion], spacing=4, run_spacing=4, wrap=True),
         ],
     )
 
@@ -880,31 +887,38 @@ def main(page: ft.Page):
         safe_update()
 
     def pegar_portapapeles(_e=None):
-        texto = None
+        def _procesar_texto(val):
+            if val and str(val).strip():
+                texto_str = str(val)
+                txt_guion.value = texto_str
+                vinetas, _b, _v, _p = separar_guion_en_dos_listas(texto_str)
+                state["lista_etiquetas_guion"] = vinetas
+                try:
+                    ruta_g = guardar_guion_txt_respaldo(texto_str, txt_carpeta.value)
+                    lbl_gen_estado.value = f"Pegado ({len(vinetas)} viñetas) y guardado en {os.path.basename(ruta_g)}"
+                except Exception:
+                    lbl_gen_estado.value = f"Pegado ({len(vinetas)} viñetas)"
+                safe_update()
+            else:
+                lbl_gen_estado.value = "Portapapeles vacío: mantén presionado el cuadro y toca Pegar."
+                safe_update()
+
         try:
             if hasattr(page, "get_clipboard"):
                 res = page.get_clipboard()
                 if asyncio.iscoroutine(res):
                     async def _get():
                         val = await res
-                        if val:
-                            txt_guion.value = str(val)
-                            lbl_gen_estado.value = "Pegado desde portapapeles"
-                            safe_update()
+                        _procesar_texto(val)
 
                     page.run_task(_get)
                     return
-                texto = res
+                _procesar_texto(res)
+                return
         except Exception:
-            texto = None
-        if texto:
-            txt_guion.value = str(texto)
-            vinetas, _b, _v, _p = separar_guion_en_dos_listas(str(texto))
-            state["lista_etiquetas_guion"] = vinetas
-            lbl_gen_estado.value = f"Pegado ({len(vinetas)} viñetas)"
-            abrir_dialogo_nombre_proyecto()
-        else:
-            lbl_gen_estado.value = "Escribe o pega tu guion en el cuadro de texto"
+            pass
+
+        lbl_gen_estado.value = "Toca el cuadro de texto y usa Pegar del teclado en Android."
         safe_update()
 
     def aplicar_tartamudeo(_e=None):
@@ -925,9 +939,10 @@ def main(page: ft.Page):
         nombre_proy = sanear_nombre(txt_carpeta.value)
         txt_carpeta.value = nombre_proy
         try:
+            guardar_guion_txt_respaldo(texto, nombre_proy)
             _rv, _rd, vinetas, bloques, vacios = ejecutar_separador_archivos(texto, nombre_proy)
         except PermissionError:
-            lbl_gen_estado.value = "Sin permiso para escribir en Download/Mangas. Actívalo en Ajustes."
+            lbl_gen_estado.value = "Sin permiso de archivos. Activa 'Acceso a todos los archivos' en Ajustes."
             safe_update()
             return
         if not vinetas:
@@ -969,9 +984,7 @@ def main(page: ft.Page):
 
         try:
             if texto_bruto:
-                os.makedirs(CARPETA_GUIONES, exist_ok=True)
-                with open(os.path.join(CARPETA_GUIONES, f"{nombre_sub}.txt"), "w", encoding="utf-8") as f:
-                    f.write(texto_bruto + "\n")
+                guardar_guion_txt_respaldo(texto_bruto, nombre_sub)
                 ruta_vinetas, ruta_dialogos, vinetas_sep, _b, _v = ejecutar_separador_archivos(
                     texto_bruto, nombre_sub
                 )
@@ -980,7 +993,7 @@ def main(page: ft.Page):
                     safe_update()
                     return
         except PermissionError:
-            lbl_gen_estado.value = "Sin permiso para escribir en Download/Mangas. Actívalo en Ajustes."
+            lbl_gen_estado.value = "Sin permiso de archivos. Activa 'Acceso a todos los archivos' en Ajustes."
             safe_update()
             return
 
@@ -1066,13 +1079,15 @@ def main(page: ft.Page):
         return ruta if (ruta and os.path.isfile(ruta)) else None
 
     def desplazar_hacia_indice(idx):
-        if not (0 <= idx < len(state["imagenes"])):
+        total = len(state["imagenes"])
+        if total == 0:
             return
+        idx = max(0, min(total - 1, idx))
         state["indice_actual"] = idx
-        lbl_estado.value = f"V.{idx + 1}/{len(state['imagenes'])}"
+        lbl_estado.value = f"V.{idx + 1}/{total}"
         try:
             if hasattr(columna_vinetas, "scroll_to"):
-                res = columna_vinetas.scroll_to(key=f"img_{idx}", duration=0.35)
+                res = columna_vinetas.scroll_to(key=f"img_{idx}", duration=0.25)
                 if asyncio.iscoroutine(res):
                     page.run_task(lambda: res)
         except Exception:
@@ -1106,8 +1121,8 @@ def main(page: ft.Page):
                 if ruta_aud:
                     dur = estimar_duracion_audio(ruta_aud, idx) + state["segundos_post_audio"]
 
-                    def _tag_aud(i=idx, d=dur):
-                        lbl_info_vineta.value = f"Audio V.{i+1} (~{d:.1f}s)"
+                    def _tag_aud(i=idx, d=dur, r=ruta_aud):
+                        lbl_info_vineta.value = f"Audio V.{i+1}: {os.path.basename(r)} (~{d:.1f}s)"
 
                     ui_call(_tag_aud)
                 else:
@@ -1197,12 +1212,18 @@ def main(page: ft.Page):
         state["pantalla_completa"] = not state["pantalla_completa"]
         btn_pc.text = "Salir P.C." if state["pantalla_completa"] else "P. Completa"
         barra_superior.visible = not state["pantalla_completa"]
+        barra_lector_top.visible = not state["pantalla_completa"]
+        try:
+            if hasattr(page, "window") and page.window is not None:
+                page.window.full_screen = state["pantalla_completa"]
+        except Exception:
+            pass
         safe_update()
 
     def alternar_ocultar(_e=None):
         state["botones_visibles"] = not state["botones_visibles"]
         panel_controles_lector.visible = state["botones_visibles"]
-        barra_lector_top.visible = state["botones_visibles"]
+        barra_lector_top.visible = state["botones_visibles"] and (not state["pantalla_completa"])
         btn_ver_flotante.visible = not state["botones_visibles"]
         safe_update()
 
@@ -1254,7 +1275,7 @@ def main(page: ft.Page):
         try:
             subs = listar_subcarpetas_mangas(state["ruta_base"])
         except PermissionError:
-            lbl_info_vineta.value = "Sin permiso de lectura. Actívalo en Ajustes del teléfono."
+            lbl_info_vineta.value = "Sin permiso de lectura. Activa 'Acceso a todos los archivos' en Ajustes."
             safe_update()
             return
 
@@ -1492,6 +1513,15 @@ def main(page: ft.Page):
         ],
     )
 
+    def _ir_a_tab(idx_tab):
+        if idx_tab == 0:
+            if state["pantalla_completa"]:
+                alternar_pantalla_completa()
+            contenedor_tab.content = vista_generador
+        else:
+            contenedor_tab.content = vista_lector
+        safe_update()
+
     btn_generar.on_click = iniciar_flujo_completo
     btn_pausar.on_click = toggle_pausa
     btn_silenciar.on_click = toggle_silenciar
@@ -1499,6 +1529,7 @@ def main(page: ft.Page):
     btn_auto.on_click = toggle_auto
     btn_pc.on_click = alternar_pantalla_completa
     btn_ocultar.on_click = alternar_ocultar
+    btn_volver_guion.on_click = lambda _ev: _ir_a_tab(0)
     btn_ver_flotante.on_click = alternar_ocultar
 
     barra_lector_top = ft.Row(
@@ -1520,11 +1551,11 @@ def main(page: ft.Page):
             lbl_info_vineta,
             ft.Row([
                 ft.Button("< Anterior", on_click=lambda _ev: (
-                    desplazar_hacia_indice(max(0, state["indice_actual"] - 1)),
+                    desplazar_hacia_indice(state["indice_actual"] - 1),
                     safe_update(),
                 )),
                 ft.Button("Siguiente >", on_click=lambda _ev: (
-                    desplazar_hacia_indice(min(max(0, len(state["imagenes"]) - 1), state["indice_actual"] + 1)),
+                    desplazar_hacia_indice(state["indice_actual"] + 1),
                     safe_update(),
                 )),
                 btn_ver_flotante,
@@ -1536,19 +1567,10 @@ def main(page: ft.Page):
 
     contenedor_tab = ft.Container(content=vista_generador, expand=True, padding=6)
 
-    def _cambiar_tab(idx_tab):
-        if idx_tab == 0:
-            if state["pantalla_completa"]:
-                alternar_pantalla_completa()
-            contenedor_tab.content = vista_generador
-        else:
-            contenedor_tab.content = vista_lector
-        safe_update()
-
     barra_superior = ft.Row(
         [
-            ft.FilledButton("1. Guion y Audios", on_click=lambda _ev: _cambiar_tab(0), expand=True),
-            ft.FilledButton("2. Lector Cómic", on_click=lambda _ev: _cambiar_tab(1), expand=True),
+            ft.FilledButton("1. Guion y Audios", on_click=lambda _ev: _ir_a_tab(0), expand=True),
+            ft.FilledButton("2. Lector Cómic", on_click=lambda _ev: _ir_a_tab(1), expand=True),
         ],
         spacing=6,
     )
