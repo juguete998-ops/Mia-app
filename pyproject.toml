@@ -1,20 +1,22 @@
 [project]
-name = "mi_app"
+name = "Mia-app"
 version = "0.1.0"
-description = "Lector de cómics y mangas en Android"
+description = "Lector de comics y generador de audios"
+requires-python = ">=3.10"
 dependencies = [
     "flet",
+    "edge-tts",
 ]
 
 [tool.flet]
-main = "main.py"
-
-[tool.flet.android]
-split_per_abi = false
+org = "com.example"
+product = "MiaApp"
+project = "Mia-app"
 
 [tool.flet.android.permission]
 "android.permission.INTERNET" = true
-"android.permission.MANAGE_EXTERNAL_STORAGE" = true
 "android.permission.READ_EXTERNAL_STORAGE" = true
 "android.permission.WRITE_EXTERNAL_STORAGE" = true
 "android.permission.READ_MEDIA_IMAGES" = true
+"android.permission.READ_MEDIA_AUDIO" = true
+"android.permission.MANAGE_EXTERNAL_STORAGE" = true
