@@ -856,11 +856,14 @@ def main(page: ft.Page):
     # ---------- CONTROLES VISTA 2 (OVERLAY SOBRE IMAGEN) ----------
     columna_vinetas = ft.Column(
         scroll=ft.ScrollMode.AUTO,
-        expand=True,
         spacing=0,
+        top=0,
+        left=0,
+        right=0,
+        bottom=0,
     )
-    lbl_estado = ft.Text("Listo", color=ft.Colors.WHITE, size=11)
-    lbl_info_vineta = ft.Text("", color=ft.Colors.WHITE, size=11)
+    lbl_estado = ft.Text("0 imgs", color=ft.Colors.WHITE, size=11)
+    lbl_info_vineta = ft.Text("Toca 'Imágenes' para elegir carpeta", color=ft.Colors.WHITE, size=11)
 
     btn_pausar = ft.Button("Pausar", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.AMBER_800), color=ft.Colors.WHITE)
     btn_silenciar = ft.Button("Silenciar", bgcolor=ft.Colors.with_opacity(0.82, ft.Colors.BLACK), color=ft.Colors.WHITE)
@@ -875,7 +878,7 @@ def main(page: ft.Page):
         width=36,
         height=48,
         alignment=center_align,
-        bgcolor=ft.Colors.with_opacity(0.22, ft.Colors.BLACK),
+        bgcolor=ft.Colors.with_opacity(0.28, ft.Colors.BLACK),
         border_radius=8,
         left=6,
         top=260,
@@ -885,7 +888,7 @@ def main(page: ft.Page):
         width=36,
         height=48,
         alignment=center_align,
-        bgcolor=ft.Colors.with_opacity(0.22, ft.Colors.BLACK),
+        bgcolor=ft.Colors.with_opacity(0.28, ft.Colors.BLACK),
         border_radius=8,
         right=6,
         top=260,
@@ -893,7 +896,7 @@ def main(page: ft.Page):
     btn_ver_flotante = ft.Container(
         content=ft.Text("Ver", color=ft.Colors.WHITE, size=11, weight=ft.FontWeight.BOLD),
         padding=_padding_simetrico(10, 6),
-        bgcolor=ft.Colors.with_opacity(0.35, ft.Colors.BLACK),
+        bgcolor=ft.Colors.with_opacity(0.45, ft.Colors.BLACK),
         border_radius=8,
         left=8,
         bottom=10,
@@ -902,7 +905,7 @@ def main(page: ft.Page):
     btn_salir_pc_flotante = ft.Container(
         content=ft.Text("Salir P.C.", color=ft.Colors.WHITE, size=11, weight=ft.FontWeight.BOLD),
         padding=_padding_simetrico(10, 6),
-        bgcolor=ft.Colors.with_opacity(0.35, ft.Colors.BLACK),
+        bgcolor=ft.Colors.with_opacity(0.45, ft.Colors.BLACK),
         border_radius=8,
         right=8,
         bottom=10,
@@ -915,11 +918,12 @@ def main(page: ft.Page):
         bottom=8,
         padding=6,
         border_radius=10,
-        bgcolor=ft.Colors.with_opacity(0.55, ft.Colors.BLACK),
+        bgcolor=ft.Colors.with_opacity(0.65, ft.Colors.BLACK),
         content=ft.Column(
             spacing=4,
             tight=True,
             controls=[
+                lbl_info_vineta,
                 ft.Row([btn_pausar, btn_silenciar, btn_repetir, btn_volver_guion], spacing=4, wrap=True),
                 ft.Row([btn_auto, btn_pc, btn_ocultar], spacing=4, wrap=True),
             ],
@@ -932,12 +936,12 @@ def main(page: ft.Page):
         top=6,
         padding=4,
         border_radius=8,
-        bgcolor=ft.Colors.with_opacity(0.50, ft.Colors.BLACK),
+        bgcolor=ft.Colors.with_opacity(0.60, ft.Colors.BLACK),
         content=ft.Row(
             [
-                ft.Button("Imágenes", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.BLUE_800), color=ft.Colors.WHITE, on_click=lambda _e: abrir_selector_imagenes()),
-                ft.Button("Audios", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.GREEN_800), color=ft.Colors.WHITE, on_click=lambda _e: abrir_selector_audios()),
-                ft.Button("Ajustes", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.BLACK), color=ft.Colors.WHITE, on_click=lambda _e: abrir_menu_ajustes()),
+                ft.Button("Imágenes", bgcolor=ft.Colors.with_opacity(0.90, ft.Colors.BLUE_800), color=ft.Colors.WHITE, on_click=lambda _e: abrir_selector_imagenes()),
+                ft.Button("Audios", bgcolor=ft.Colors.with_opacity(0.90, ft.Colors.GREEN_800), color=ft.Colors.WHITE, on_click=lambda _e: abrir_selector_audios()),
+                ft.Button("Ajustes", bgcolor=ft.Colors.with_opacity(0.90, ft.Colors.BLACK), color=ft.Colors.WHITE, on_click=lambda _e: abrir_menu_ajustes()),
                 lbl_estado,
             ],
             spacing=4,
@@ -1554,7 +1558,7 @@ def main(page: ft.Page):
             )
 
         lbl_estado.value = f"1/{len(imgs)}"
-        lbl_info_vineta.value = f"Cargadas {len(imgs)} imágenes"
+        lbl_info_vineta.value = f"Cargadas {len(imgs)} imágenes ({os.path.basename(os.path.normpath(carpeta))})"
 
         nombre_carp = os.path.basename(os.path.normpath(carpeta))
         cargar_dialogos_si_existen(nombre_carp)
