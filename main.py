@@ -93,6 +93,16 @@ RE_ROTULO_SEP = re.compile(
 )
 
 
+def _alineacion_centro():
+    if hasattr(ft, "Alignment") and hasattr(ft.Alignment, "CENTER"):
+        return ft.Alignment.CENTER
+    if hasattr(ft, "alignment") and hasattr(ft.alignment, "center"):
+        return ft.alignment.center
+    if hasattr(ft, "alignment") and hasattr(ft.alignment, "Alignment"):
+        return ft.alignment.Alignment(0, 0)
+    return None
+
+
 def clave_natural(nombre):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", nombre or "")]
 
@@ -552,6 +562,8 @@ def main(page: ft.Page):
     page.bgcolor = ft.Colors.BLACK
     page.padding = 0
 
+    center_align = _alineacion_centro()
+
     state = {
         "generando": False,
         "ruta_explorador": CARPETA_GUIONES,
@@ -782,12 +794,11 @@ def main(page: ft.Page):
     btn_ocultar = ft.Button("Ocultar", bgcolor=ft.Colors.with_opacity(0.75, ft.Colors.BLACK), color=ft.Colors.WHITE)
     btn_volver_guion = ft.Button("Guion", bgcolor=ft.Colors.with_opacity(0.85, ft.Colors.TEAL_700), color=ft.Colors.WHITE)
 
-    # Botones pequeños y semitransparentes encima de la imagen
     btn_prev_flotante = ft.Container(
         content=ft.Text("<", color=ft.Colors.WHITE, size=18, weight=ft.FontWeight.BOLD),
         width=36,
         height=48,
-        alignment=ft.alignment.center,
+        alignment=center_align,
         bgcolor=ft.Colors.with_opacity(0.22, ft.Colors.BLACK),
         border_radius=8,
         left=6,
@@ -797,7 +808,7 @@ def main(page: ft.Page):
         content=ft.Text(">", color=ft.Colors.WHITE, size=18, weight=ft.FontWeight.BOLD),
         width=36,
         height=48,
-        alignment=ft.alignment.center,
+        alignment=center_align,
         bgcolor=ft.Colors.with_opacity(0.22, ft.Colors.BLACK),
         border_radius=8,
         right=6,
@@ -1039,7 +1050,7 @@ def main(page: ft.Page):
                     await txt_guion.focus()
             except Exception:
                 pass
-            lbl_gen_estado.value = "Mantén presionado el cuadro y toca Pegar (Android restringe portapapeles en segundo plano)."
+            lbl_gen_estado.value = "Mantén presionado el cuadro y toca Pegar."
             safe_update()
 
         try:
