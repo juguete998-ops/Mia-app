@@ -463,7 +463,6 @@ def leer_dimensiones_rapidas(ruta_img):
 
 
 def verificar_acceso_almacenamiento():
-    """Comprueba si hay acceso real a las carpetas en almacenamiento interno."""
     try:
         if os.path.isdir(RUTA_MANGAS):
             _ = os.listdir(RUTA_MANGAS)
@@ -807,10 +806,10 @@ def main(page: ft.Page):
                 break
         return max(0, min(total - 1, elegido))
 
-    def aplicar_offset_scroll(nuevo_offset_px, actualizar_ui=True):
+    def _enviar_offset_scroll_sin_rebote(off_px):
         total_h = sum(state["alturas_imgs"]) if state["alturas_imgs"] else 0.0
         max_off = max(0.0, total_h - alto_util_pantalla())
-        off = max(0.0, min(max_off, float(nuevo_offset_px)))
+        off = max(0.0, min(max_off, float(off_px)))
         state["offset_actual_px"] = off
         try:
             if hasattr(columna_vinetas, "scroll_to"):
@@ -818,6 +817,9 @@ def main(page: ft.Page):
                 run_coro_seguro(res)
         except Exception:
             pass
+
+    def aplicar_offset_scroll(nuevo_offset_px, actualizar_ui=True):
+        _enviar_offset_scroll_sin_rebote(nuevo_offset_px)
         if actualizar_ui:
             safe_update()
 
@@ -1406,18 +1408,18 @@ def main(page: ft.Page):
         while restante > 0.0 and not ev.is_set():
             while state["pausado_manual"] and not ev.is_set():
                 time.sleep(0.08)
-            dt = min(0.06, restante)
+            dt = min(0.07, restante)
             time.sleep(dt)
             restante -= dt
 
     def deslizar_suave_px(destino_px, velocidad_px_seg, ev):
         actual = state["offset_actual_px"]
         diff = float(destino_px) - actual
-        if abs(diff) < 2.0:
-            ui_call(lambda: aplicar_offset_scroll(destino_px, actualizar_ui=False), do_update=False)
+        if abs(diff) < 1.5:
+            ui_call(lambda: _enviar_offset_scroll_sin_rebote(destino_px), do_update=False)
             return
-        vel = max(50.0, float(velocidad_px_seg))
-        dt = 0.04
+        vel = max(40.0, float(velocidad_px_seg))
+        dt = 0.07
         paso = vel * dt
         while not ev.is_set():
             while state["pausado_manual"] and not ev.is_set():
@@ -1425,10 +1427,10 @@ def main(page: ft.Page):
             actual = state["offset_actual_px"]
             restante_diff = float(destino_px) - actual
             if abs(restante_diff) <= paso:
-                ui_call(lambda: aplicar_offset_scroll(destino_px, actualizar_ui=False), do_update=False)
+                ui_call(lambda: _enviar_offset_scroll_sin_rebote(destino_px), do_update=False)
                 break
             nuevo = actual + (paso if restante_diff > 0 else -paso)
-            ui_call(lambda val=nuevo: aplicar_offset_scroll(val, actualizar_ui=False), do_update=False)
+            ui_call(lambda val=nuevo: _enviar_offset_scroll_sin_rebote(val), do_update=False)
             time.sleep(dt)
 
     def preparar_vineta_y_audio(idx, reproducir_sonido=True):
@@ -1469,6 +1471,16 @@ def main(page: ft.Page):
             preparar_vineta_y_audio(idx, reproducir_sonido=True)
             safe_update()
 
+    def _secuencia_movimientos_larga():
+        # Siempre baja hasta abajo en la imagen larga y luego ejecuta los pasos añadidos
+        base_pasos = list(state["pasos_larga"] or ["abajo"])
+        if not base_pasos or base_pasos[0] != "abajo":
+            secuencia_una_vez = ["abajo"] + base_pasos
+        else:
+            secuencia_una_vez = base_pasos
+        reps = max(1, int(state["repeticiones_larga"] or 1))
+        return secuencia_una_vez * reps
+
     def ciclo_automatico(inicio_idx):
         detener_automatizacion(reset_btn=False)
         ev = threading.Event()
@@ -1496,7 +1508,7 @@ def main(page: ft.Page):
                     recalcular_alturas_y_posiciones()
                     top_i = state["posiciones_y_top"][i] if i < len(state["posiciones_y_top"]) else 0.0
                     state["indice_actual"] = i
-                    aplicar_offset_scroll(top_i, actualizar_ui=False)
+                    _enviar_offset_scroll_sin_rebote(top_i)
                     r_aud = resolver_audio_vineta(i)
                     d_tot = duracion_para_vineta(r_aud, i) + (state["segundos_post_audio"] if r_aud else 0.0)
                     lbl_estado.value = f"{i + 1}/{total}"
@@ -1509,7 +1521,7 @@ def main(page: ft.Page):
                         detener_audio()
 
                 ui_call(_prep)
-                time.sleep(0.08)
+                time.sleep(0.10)
 
                 top_img = state["posiciones_y_top"][idx] if idx < len(state["posiciones_y_top"]) else 0.0
                 alto_img = state["alturas_imgs"][idx] if idx < len(state["alturas_imgs"]) else alto_util_pantalla()
@@ -1520,13 +1532,13 @@ def main(page: ft.Page):
                 dur_total = duracion_para_vineta(ruta_aud, idx) + (state["segundos_post_audio"] if ruta_aud else 0.0)
                 t_inicio = time.monotonic()
 
-                # Si la imagen supera la altura visible de pantalla, es imagen larga y prioriza sus movimientos
+                # Carril exclusivo para imágenes largas: anula el avance general hasta completar sus movimientos
                 if exceso_px > 20.0:
                     esperar_con_pausa(state["segundos_quieta_arriba"], ev)
                     if ev.is_set() or state["activo_id"] != my_id:
                         break
-                    pasos = (state["pasos_larga"] or ["abajo"]) * max(1, state["repeticiones_larga"])
-                    vel_larga_px = max(55.0, state["vel_comic_px"] * state["factor_larga"])
+                    pasos = _secuencia_movimientos_larga()
+                    vel_larga_px = max(50.0, state["vel_comic_px"] * state["factor_larga"])
                     for p in pasos:
                         if ev.is_set() or state["activo_id"] != my_id:
                             break
@@ -1550,14 +1562,14 @@ def main(page: ft.Page):
                 if ev.is_set() or state["activo_id"] != my_id:
                     break
 
+                # Avance a la siguiente imagen solo después de concluir la imagen actual
                 if idx + 1 < total:
                     sig_idx = idx + 1
                     sig_top = state["posiciones_y_top"][sig_idx] if sig_idx < len(state["posiciones_y_top"]) else top_img + alto_img
-                    deslizar_suave_px(sig_top, max(200.0, state["vel_comic_px"]), ev)
-                    ui_call(lambda n_i=sig_idx, s_t=sig_top: (
+                    deslizar_suave_px(sig_top, max(120.0, state["vel_comic_px"]), ev)
+                    ui_call(lambda n_i=sig_idx: (
                         state.update({"indice_actual": n_i}),
                         setattr(lbl_estado, "value", f"{n_i + 1}/{total}"),
-                        aplicar_offset_scroll(s_t, actualizar_ui=False),
                     ))
 
             def _fin_ciclo():
@@ -1846,7 +1858,7 @@ def main(page: ft.Page):
                     dd_qc,
                     dd_qb,
                     dd_rep,
-                    ft.Text("Secuencia de movimientos:", size=12),
+                    ft.Text("Movimientos (predeterminado ↓ Abajo):", size=12),
                     ft.Row([
                         ft.Button("↓ Abajo", on_click=lambda _ev: _add_p("abajo")),
                         ft.Button("• Centro", on_click=lambda _ev: _add_p("centro")),
