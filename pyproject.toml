@@ -6,6 +6,7 @@ dependencies = [
     "flet",
     "flet-audio",
     "edge-tts",
+    "pillow",
 ]
 
 [tool.flet]
