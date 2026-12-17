@@ -30,6 +30,28 @@ except ImportError:
     PILImage = None
     HAS_PIL = False
 
+try:
+    from rapidocr_onnxruntime import RapidOCR
+    HAS_RAPID_OCR = True
+except ImportError:
+    RapidOCR = None
+    HAS_RAPID_OCR = False
+
+_OCR_ENGINE = None
+
+def _obtener_motor_ocr():
+    """Inicializa el motor RapidOCR una sola vez en memoria."""
+    global _OCR_ENGINE
+    if _OCR_ENGINE is not None:
+        return _OCR_ENGINE
+    if not HAS_RAPID_OCR or RapidOCR is None:
+        return None
+    try:
+        _OCR_ENGINE = RapidOCR()
+        return _OCR_ENGINE
+    except Exception:
+        return None
+
 # ================= RUTAS Y CONFIGURACIÓN =================
 MEMORIA_INTERNA = "/storage/emulated/0" if os.path.isdir("/storage/emulated/0") else "/sdcard"
 RUTA_MANGAS = os.path.join(MEMORIA_INTERNA, "Download", "Mangas")
@@ -72,7 +94,6 @@ PAUSAS_SIN_AUDIO = ["2.0s", "3.0s", "4.0s", "5.0s", "7.0s", "10.0s"]
 ESPERAS_POST_AUDIO = ["0.0s", "1.0s", "1.5s", "2.0s", "3.0s", "4.0s", "5.0s"]
 REPETICIONES_LARGA = ["1x", "2x", "3x"]
 
-# Escala progresiva real de menor a mayor velocidad
 VEL_COMIC_PX_SEG = {
     "Aún más lento": 26.0,
     "Muy lento": 46.0,
@@ -105,7 +126,6 @@ RE_ROTULO_SEP = re.compile(
     re.IGNORECASE,
 )
 
-# Tablas MPEG para estimar duración real de MP3 sin dependencias externas
 _BITRATES_V1_L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0]
 _BITRATES_V2_L3 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0]
 _SAMPLERATES_V1 = [44100, 48000, 32000, 0]
@@ -114,7 +134,6 @@ _SAMPLERATES_V25 = [11025, 12000, 8000, 0]
 
 
 def duracion_mp3_segundos(ruta_mp3):
-    """Calcula duración aproximada real del MP3 desde su cabecera o tamaño."""
     if not ruta_mp3 or not os.path.isfile(ruta_mp3):
         return 2.2
     try:
@@ -265,7 +284,6 @@ def leer_texto_seguro(ruta):
 
 
 def normalizar_texto_guion(texto):
-    """Limpia espacios no separables y espacios laterales sin alterar puntuación ni etiquetas."""
     limpio = (texto or "").replace("\xa0", " ").replace("\r\n", "\n").replace("\r", "\n")
     lineas = [ln.strip() for ln in limpio.splitlines()]
     return "\n".join(lineas).strip()
@@ -280,7 +298,6 @@ def _limpiar_bloque_sep(buf):
 
 
 def separar_guion_en_dos_listas(texto):
-    """Separa bloques de guion conservando múltiples diálogos por misma Imagen N."""
     vinetas, bloques, vacios, previo, buf = [], [], [], [], []
     conteo_img = {}
     texto_limpio = (texto or "").replace("\xa0", " ").replace("\r\n", "\n").replace("\r", "\n")
@@ -375,7 +392,6 @@ def convertir_tartamudeo_en_texto(texto):
 
 
 def limpiar_bloque_para_tts(texto):
-    """Limpia líneas vacías, rótulos o notas sueltas sin forzar ni quitar signos normales."""
     if not texto:
         return ""
     lineas_limpias = []
@@ -700,7 +716,6 @@ def listar_imagenes(carpeta):
 
 
 def cargar_mapa_audios_por_nombre(carpeta_audio):
-    """Devuelve (por_stem, por_lista_num) conservando múltiples audios por imagen."""
     por_stem = {}
     por_lista_num = {}
     if not carpeta_audio or not os.path.exists(carpeta_audio):
@@ -729,9 +744,8 @@ def cargar_mapa_audios_por_nombre(carpeta_audio):
     return por_stem, por_lista_num
 
 
-# ================= FUNCIÓN INDEPENDIENTE DE OCR (ORDEN DE GLOBOS + TXT) =================
+# ================= FUNCIÓN INDEPENDIENTE DE OCR (RAPIDOCR + ORDEN ARRIBA -> ABAJO) =================
 def _preparar_imagen_ocr_en_memoria(ruta_img):
-    """Carga y normaliza una imagen en memoria usando Pillow si está disponible."""
     if not HAS_PIL or PILImage is None:
         return None
     try:
@@ -743,14 +757,13 @@ def _preparar_imagen_ocr_en_memoria(ruta_img):
         return None
 
 
-def ordenar_bloques_comic(bloques_detectados, sentido="manga", tolerancia_y=45.0):
+def ordenar_bloques_comic(bloques_detectados, sentido="manga", tolerancia_y=0.0):
     """
-    Ordena globos/bloques detectados aunque no estén exactamente a la misma altura.
-    Cada elemento en bloques_detectados puede ser:
-      - dict con claves {"texto": str, "x": float, "y": float, "w": float, "h": float}
-      - o tupla/lista (texto, x, y[, w, h])
-    sentido: "manga" (derecha -> izquierda dentro de la misma franja/cercanía)
-             o "comic" (izquierda -> derecha dentro de la misma franja/cercanía).
+    Ordena globos/bloques ESTRICTAMENTE de arriba hacia abajo:
+    - El globo cuyo borde superior (y) esté más arriba siempre va primero,
+      sin importar si está a la izquierda, en el centro o a la derecha.
+    - Solo si dos globos empiezan exactamente a la misma altura (y), desempata
+      según sentido="manga" (derecha -> izquierda) o sentido="comic" (izquierda -> derecha).
     """
     normalizados = []
     for item in bloques_detectados or []:
@@ -783,58 +796,59 @@ def ordenar_bloques_comic(bloques_detectados, sentido="manga", tolerancia_y=45.0
     if not normalizados:
         return []
 
-    por_arriba = sorted(normalizados, key=lambda b: (b["cy"], b["cx"]))
-    franjas = []
-    for bloque in por_arriba:
-        colocado = False
-        for franja in franjas:
-            ref_y = sum(b["cy"] for b in franja) / len(franja)
-            if abs(bloque["cy"] - ref_y) <= tolerancia_y:
-                franja.append(bloque)
-                colocado = True
-                break
-        if not colocado:
-            franjas.append([bloque])
-
     es_manga = (sentido or "manga").strip().lower() == "manga"
-    ordenados = []
-    for franja in franjas:
-        franja_ordenada = sorted(
-            franja,
-            key=lambda b: (-b["cx"], b["cy"]) if es_manga else (b["cx"], b["cy"]),
-        )
-        ordenados.extend(franja_ordenada)
-
-    return ordenados
-
-
-def _extraer_bloques_ocr_imagen(ruta_img, sentido="manga", tolerancia_y=45.0):
-    """
-    Extrae bloques ordenados de una imagen.
-    Devuelve (bloques_ordenados, aviso_motor).
-    """
-    _img_mem = _preparar_imagen_ocr_en_memoria(ruta_img)
-    # Punto de conexión para motor OCR local sin conexión:
-    # Si en el futuro se agrega un motor nativo/Python compatible con 32 y 64 bits,
-    # se invoca aquí y se pasa por ordenar_bloques_comic(..., sentido=sentido, tolerancia_y=tolerancia_y).
-    bloques_crudos = []
-    bloques_ordenados = ordenar_bloques_comic(bloques_crudos, sentido=sentido, tolerancia_y=tolerancia_y)
-    aviso = (
-        "Motor OCR local aún no instalado en este APK (Pillow listo en memoria). "
-        "Se generó la estructura del .txt para validar carpetas y orden."
+    return sorted(
+        normalizados,
+        key=lambda b: (b["y"], -b["cx"] if es_manga else b["cx"]),
     )
+
+
+def _extraer_bloques_ocr_imagen(ruta_img, sentido="manga", tolerancia_y=0.0):
+    """
+    Ejecuta RapidOCR sobre la imagen y devuelve (bloques_ordenados, aviso_motor).
+    """
+    engine = _obtener_motor_ocr()
+    if engine is None:
+        return [], (
+            "RapidOCR no está disponible en este APK. "
+            "Revisa la compilación en GitHub Actions."
+        )
+
+    bloques_crudos = []
+    aviso = ""
+    try:
+        resultado, _elapse = engine(ruta_img)
+        if resultado:
+            for det in resultado:
+                # det suele ser [box_4_puntos, texto, confianza]
+                if not det or len(det) < 2:
+                    continue
+                box = det[0]
+                texto = str(det[1] or "").strip()
+                if not texto:
+                    continue
+                try:
+                    xs = [float(p[0]) for p in box]
+                    ys = [float(p[1]) for p in box]
+                    x_min, x_max = min(xs), max(xs)
+                    y_min, y_max = min(ys), max(ys)
+                    bloques_crudos.append({
+                        "texto": texto,
+                        "x": x_min,
+                        "y": y_min,
+                        "w": max(0.0, x_max - x_min),
+                        "h": max(0.0, y_max - y_min),
+                    })
+                except Exception:
+                    bloques_crudos.append({"texto": texto, "x": 0.0, "y": 0.0, "w": 0.0, "h": 0.0})
+    except Exception as e:
+        aviso = f"Error OCR en {os.path.basename(ruta_img)}: {e}"
+
+    bloques_ordenados = ordenar_bloques_comic(bloques_crudos, sentido=sentido, tolerancia_y=tolerancia_y)
     return bloques_ordenados, aviso
 
 
-def ejecutar_ocr_carpeta_manga(carpeta_imagenes, sentido="manga", tolerancia_y=45.0, on_progreso=None):
-    """
-    Función independiente de OCR:
-    - Toma una carpeta dentro de la ruta de mangas.
-    - Recorre sus imágenes en orden.
-    - Ordena los globos de texto detectados por imagen según posición y sentido ('manga' o 'comic').
-    - Guarda un archivo .txt en CARPETA_OCR_SALIDA y dentro de la carpeta elegida.
-    - Devuelve (ruta_txt_guardado, lista_ordenada_dialogos, texto_formato_guion, resumen_msg).
-    """
+def ejecutar_ocr_carpeta_manga(carpeta_imagenes, sentido="manga", tolerancia_y=0.0, on_progreso=None):
     if not carpeta_imagenes or not os.path.isdir(carpeta_imagenes):
         return None, [], "", "Carpeta de imágenes no válida."
 
@@ -850,7 +864,7 @@ def ejecutar_ocr_carpeta_manga(carpeta_imagenes, sentido="manga", tolerancia_y=4
     lista_ordenada_tts = []
     lineas_txt = [
         f"# OCR: {nombre_carp}",
-        f"# Sentido: {'Manga (derecha -> izquierda)' if sentido == 'manga' else 'Cómic (izquierda -> derecha)'}",
+        f"# Orden: Arriba hacia abajo (empate Y: {'derecha -> izquierda' if sentido == 'manga' else 'izquierda -> derecha'})",
         "",
     ]
     aviso_motor = ""
@@ -1129,7 +1143,6 @@ def main(page: ft.Page):
             pass
 
     def resolver_audios_vineta(idx):
-        """Devuelve una lista ordenada de rutas .mp3 correspondientes a la imagen idx."""
         if not (0 <= idx < len(state["imagenes"])):
             return []
         nom = os.path.basename(state["imagenes"][idx])
@@ -1219,7 +1232,7 @@ def main(page: ft.Page):
         text_size=12,
     )
     dd_ocr_sentido = ft.Dropdown(
-        label="Sentido de globos",
+        label="Desempate misma altura",
         value="manga",
         options=[
             ft.dropdown.Option("manga", "Manga (derecha → izquierda)"),
@@ -1230,7 +1243,7 @@ def main(page: ft.Page):
     )
     txt_ocr_resultado = ft.TextField(
         value="",
-        hint_text="Aquí aparecerá el texto ordenado por imagen y globo (1., 2., 3...) y se guardará como .txt...",
+        hint_text="Aquí aparecerá el texto ordenado de arriba hacia abajo por imagen y globo (1., 2., 3...) y se guardará como .txt...",
         multiline=True,
         min_lines=7,
         max_lines=12,
@@ -1282,7 +1295,7 @@ def main(page: ft.Page):
             ruta_txt, lista_tts, texto_guion_ocr, msg = ejecutar_ocr_carpeta_manga(
                 carpeta_sel,
                 sentido=sentido,
-                tolerancia_y=45.0,
+                tolerancia_y=0.0,
                 on_progreso=_prog,
             )
 
@@ -1790,7 +1803,6 @@ def main(page: ft.Page):
             _set_btn_text(btn_auto, "Auto: OFF")
 
     async def _deslizar_nativo_async(destino_px, velocidad_px_seg, ev):
-        """Desplazamiento continuo con scroll_to lineal para reducir vibración."""
         inicio_px = float(state["offset_actual_px"])
         objetivo_px = _limitar_offset(destino_px)
         distancia = abs(objetivo_px - inicio_px)
