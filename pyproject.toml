@@ -7,7 +7,6 @@ dependencies = [
     "flet-audio",
     "edge-tts",
     "pillow",
-    "rapidocr-onnxruntime",
 ]
 
 [tool.flet]
