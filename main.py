@@ -96,6 +96,66 @@ RE_ROTULO_SEP = re.compile(
     re.IGNORECASE,
 )
 
+# Tablas MPEG para estimar duración real de MP3 sin dependencias externas
+_BITRATES_V1_L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0]
+_BITRATES_V2_L3 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0]
+_SAMPLERATES_V1 = [44100, 48000, 32000, 0]
+_SAMPLERATES_V2 = [22050, 24000, 16000, 0]
+_SAMPLERATES_V25 = [11025, 12000, 8000, 0]
+
+
+def duracion_mp3_segundos(ruta_mp3):
+    """Calcula duración aproximada real del MP3 desde su cabecera o tamaño."""
+    if not ruta_mp3 or not os.path.isfile(ruta_mp3):
+        return 2.2
+    try:
+        tam = os.path.getsize(ruta_mp3)
+        if tam <= 0:
+            return 2.0
+
+        with open(ruta_mp3, "rb") as f:
+            data = f.read(min(tam, 65536))
+
+        offset = 0
+        if len(data) >= 10 and data[:3] == b"ID3":
+            tag_size = (
+                ((data[6] & 0x7F) << 21)
+                | ((data[7] & 0x7F) << 14)
+                | ((data[8] & 0x7F) << 7)
+                | (data[9] & 0x7F)
+            )
+            offset = 10 + tag_size
+
+        limit = min(len(data) - 4, max(0, offset + 8192))
+        for i in range(max(0, offset), limit):
+            b0, b1, b2 = data[i], data[i + 1], data[i + 2]
+            if b0 == 0xFF and (b1 & 0xE0) == 0xE0:
+                ver_bits = (b1 >> 3) & 0x03
+                layer_bits = (b1 >> 1) & 0x03
+                br_idx = (b2 >> 4) & 0x0F
+                sr_idx = (b2 >> 2) & 0x03
+                if ver_bits == 1 or layer_bits == 0 or br_idx in (0, 15) or sr_idx == 3:
+                    continue
+                if ver_bits == 3:
+                    kbps = _BITRATES_V1_L3[br_idx]
+                    sr = _SAMPLERATES_V1[sr_idx]
+                elif ver_bits == 2:
+                    kbps = _BITRATES_V2_L3[br_idx]
+                    sr = _SAMPLERATES_V2[sr_idx]
+                else:
+                    kbps = _BITRATES_V2_L3[br_idx]
+                    sr = _SAMPLERATES_V25[sr_idx]
+
+                if kbps > 0 and sr > 0:
+                    audio_bytes = max(1, tam - offset)
+                    dur_calc = (audio_bytes * 8.0) / (kbps * 1000.0)
+                    return max(1.6, min(90.0, dur_calc))
+
+        # Respaldo conservador para voces TTS de bajo/medio bitrate (~4.5 KB/s)
+        return max(1.8, min(90.0, tam / 4500.0))
+    except Exception:
+        return 2.5
+
 
 # ================= HELPERS COMPATIBILIDAD FLET =================
 def _alineacion_centro():
@@ -914,12 +974,10 @@ def main(page: ft.Page):
     def duracion_para_audios(rutas_mp3, idx):
         if rutas_mp3:
             total_s = 0.0
-            for r_mp3 in rutas_mp3:
-                try:
-                    tam = os.path.getsize(r_mp3)
-                    total_s += max(1.6, min(28.0, tam / 14000.0))
-                except Exception:
-                    total_s += 2.2
+            for i_a, r_mp3 in enumerate(rutas_mp3):
+                total_s += duracion_mp3_segundos(r_mp3)
+                if i_a + 1 < len(rutas_mp3):
+                    total_s += 0.45
             return total_s
 
         texto = ""
@@ -1591,15 +1649,14 @@ def main(page: ft.Page):
                     safe_update()
 
                     if rutas_aud:
-                        for r_mp3 in rutas_aud:
+                        for i_aud, r_mp3 in enumerate(rutas_aud):
                             if ev.is_set() or state["activo_id"] != my_id:
                                 break
                             detener_audio()
                             reproducir_audio_archivo(r_mp3)
-                            try:
-                                dur_uno = max(1.5, min(28.0, os.path.getsize(r_mp3) / 14000.0))
-                            except Exception:
-                                dur_uno = 2.2
+                            dur_uno = duracion_mp3_segundos(r_mp3)
+                            if i_aud + 1 < len(rutas_aud):
+                                dur_uno += 0.45
                             await _esperar_async(dur_uno, ev)
 
                     alto_img = state["alturas_imgs"][idx] if idx < len(state["alturas_imgs"]) else alto_util_pantalla()
