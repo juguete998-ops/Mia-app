@@ -20,7 +20,15 @@ try:
     import edge_tts
     HAS_EDGE_TTS = True
 except ImportError:
+    edge_tts = None
     HAS_EDGE_TTS = False
+
+try:
+    from PIL import Image as PILImage
+    HAS_PIL = True
+except ImportError:
+    PILImage = None
+    HAS_PIL = False
 
 # ================= RUTAS Y CONFIGURACIÓN =================
 MEMORIA_INTERNA = "/storage/emulated/0" if os.path.isdir("/storage/emulated/0") else "/sdcard"
@@ -28,6 +36,7 @@ RUTA_MANGAS = os.path.join(MEMORIA_INTERNA, "Download", "Mangas")
 CARPETA_AUDIOS_BASE = os.path.join(RUTA_MANGAS, "audios_generados")
 CARPETA_GUIONES = os.path.join(RUTA_MANGAS, "guiones")
 CARPETA_SALIDA_GUI = os.path.join(CARPETA_GUIONES, "Salida")
+CARPETA_OCR_SALIDA = os.path.join(CARPETA_GUIONES, "OCR")
 SUB_VINETAS = "Vinetas"
 SUB_DIALOGOS = "Dialogos"
 
@@ -151,7 +160,6 @@ def duracion_mp3_segundos(ruta_mp3):
                     dur_calc = (audio_bytes * 8.0) / (kbps * 1000.0)
                     return max(1.6, min(90.0, dur_calc))
 
-        # Respaldo conservador para voces TTS de bajo/medio bitrate (~4.5 KB/s)
         return max(1.8, min(90.0, tam / 4500.0))
     except Exception:
         return 2.5
@@ -603,7 +611,7 @@ def listar_nombres_reutilizables():
         if os.path.isdir(carpeta_scan):
             try:
                 for d in sorted(os.listdir(carpeta_scan), key=clave_natural):
-                    if d in ("audios_generados", "guiones", "Salida"):
+                    if d in ("audios_generados", "guiones", "Salida", "OCR"):
                         continue
                     full = os.path.join(carpeta_scan, d)
                     if os.path.isdir(full) and d not in vistos:
@@ -721,6 +729,172 @@ def cargar_mapa_audios_por_nombre(carpeta_audio):
     return por_stem, por_lista_num
 
 
+# ================= FUNCIÓN INDEPENDIENTE DE OCR (ORDEN DE GLOBOS + TXT) =================
+def _preparar_imagen_ocr_en_memoria(ruta_img):
+    """Carga y normaliza una imagen en memoria usando Pillow si está disponible."""
+    if not HAS_PIL or PILImage is None:
+        return None
+    try:
+        with PILImage.open(ruta_img) as img:
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            return img.copy()
+    except Exception:
+        return None
+
+
+def ordenar_bloques_comic(bloques_detectados, sentido="manga", tolerancia_y=45.0):
+    """
+    Ordena globos/bloques detectados aunque no estén exactamente a la misma altura.
+    Cada elemento en bloques_detectados puede ser:
+      - dict con claves {"texto": str, "x": float, "y": float, "w": float, "h": float}
+      - o tupla/lista (texto, x, y[, w, h])
+    sentido: "manga" (derecha -> izquierda dentro de la misma franja/cercanía)
+             o "comic" (izquierda -> derecha dentro de la misma franja/cercanía).
+    """
+    normalizados = []
+    for item in bloques_detectados or []:
+        if isinstance(item, dict):
+            txt = " ".join(str(item.get("texto", "")).split()).strip()
+            if not txt:
+                continue
+            x = float(item.get("x", 0.0))
+            y = float(item.get("y", 0.0))
+            w = float(item.get("w", 0.0))
+            h = float(item.get("h", 0.0))
+        elif isinstance(item, (list, tuple)) and len(item) >= 3:
+            txt = " ".join(str(item[0]).split()).strip()
+            if not txt:
+                continue
+            x = float(item[1])
+            y = float(item[2])
+            w = float(item[3]) if len(item) > 3 and item[3] is not None else 0.0
+            h = float(item[4]) if len(item) > 4 and item[4] is not None else 0.0
+        else:
+            continue
+        normalizados.append({
+            "texto": txt,
+            "x": x,
+            "y": y,
+            "cx": x + (w * 0.5),
+            "cy": y + (h * 0.5),
+        })
+
+    if not normalizados:
+        return []
+
+    por_arriba = sorted(normalizados, key=lambda b: (b["cy"], b["cx"]))
+    franjas = []
+    for bloque in por_arriba:
+        colocado = False
+        for franja in franjas:
+            ref_y = sum(b["cy"] for b in franja) / len(franja)
+            if abs(bloque["cy"] - ref_y) <= tolerancia_y:
+                franja.append(bloque)
+                colocado = True
+                break
+        if not colocado:
+            franjas.append([bloque])
+
+    es_manga = (sentido or "manga").strip().lower() == "manga"
+    ordenados = []
+    for franja in franjas:
+        franja_ordenada = sorted(
+            franja,
+            key=lambda b: (-b["cx"], b["cy"]) if es_manga else (b["cx"], b["cy"]),
+        )
+        ordenados.extend(franja_ordenada)
+
+    return ordenados
+
+
+def _extraer_bloques_ocr_imagen(ruta_img, sentido="manga", tolerancia_y=45.0):
+    """
+    Extrae bloques ordenados de una imagen.
+    Devuelve (bloques_ordenados, aviso_motor).
+    """
+    _img_mem = _preparar_imagen_ocr_en_memoria(ruta_img)
+    # Punto de conexión para motor OCR local sin conexión:
+    # Si en el futuro se agrega un motor nativo/Python compatible con 32 y 64 bits,
+    # se invoca aquí y se pasa por ordenar_bloques_comic(..., sentido=sentido, tolerancia_y=tolerancia_y).
+    bloques_crudos = []
+    bloques_ordenados = ordenar_bloques_comic(bloques_crudos, sentido=sentido, tolerancia_y=tolerancia_y)
+    aviso = (
+        "Motor OCR local aún no instalado en este APK (Pillow listo en memoria). "
+        "Se generó la estructura del .txt para validar carpetas y orden."
+    )
+    return bloques_ordenados, aviso
+
+
+def ejecutar_ocr_carpeta_manga(carpeta_imagenes, sentido="manga", tolerancia_y=45.0, on_progreso=None):
+    """
+    Función independiente de OCR:
+    - Toma una carpeta dentro de la ruta de mangas.
+    - Recorre sus imágenes en orden.
+    - Ordena los globos de texto detectados por imagen según posición y sentido ('manga' o 'comic').
+    - Guarda un archivo .txt en CARPETA_OCR_SALIDA y dentro de la carpeta elegida.
+    - Devuelve (ruta_txt_guardado, lista_ordenada_dialogos, texto_formato_guion, resumen_msg).
+    """
+    if not carpeta_imagenes or not os.path.isdir(carpeta_imagenes):
+        return None, [], "", "Carpeta de imágenes no válida."
+
+    imagenes = listar_imagenes(carpeta_imagenes)
+    if not imagenes:
+        return None, [], "", f"No se encontraron imágenes en {os.path.basename(os.path.normpath(carpeta_imagenes))}."
+
+    nombre_carp = sanear_nombre(os.path.basename(os.path.normpath(carpeta_imagenes)))
+    os.makedirs(CARPETA_OCR_SALIDA, exist_ok=True)
+    ruta_txt_guiones = os.path.join(CARPETA_OCR_SALIDA, f"{nombre_carp}_ocr.txt")
+    ruta_txt_local = os.path.join(carpeta_imagenes, f"{nombre_carp}_ocr.txt")
+
+    lista_ordenada_tts = []
+    lineas_txt = [
+        f"# OCR: {nombre_carp}",
+        f"# Sentido: {'Manga (derecha -> izquierda)' if sentido == 'manga' else 'Cómic (izquierda -> derecha)'}",
+        "",
+    ]
+    aviso_motor = ""
+    total_imgs = len(imagenes)
+
+    for idx_img, ruta_img in enumerate(imagenes):
+        num_img = extraer_numero_de_nombre(os.path.basename(ruta_img)) or (idx_img + 1)
+        bloques, aviso = _extraer_bloques_ocr_imagen(ruta_img, sentido=sentido, tolerancia_y=tolerancia_y)
+        if aviso and not aviso_motor:
+            aviso_motor = aviso
+
+        lineas_txt.append(f"Imagen {num_img}")
+        if bloques:
+            for pos_globo, blk in enumerate(bloques, start=1):
+                txt_limpio = limpiar_bloque_para_tts(blk["texto"]) or blk["texto"]
+                lineas_txt.append(f"{pos_globo}. {txt_limpio}")
+                lista_ordenada_tts.append(txt_limpio)
+        else:
+            lineas_txt.append("(Sin texto detectado)")
+        lineas_txt.append("")
+
+        if callable(on_progreso):
+            on_progreso(idx_img + 1, total_imgs, os.path.basename(ruta_img))
+
+    texto_final = "\n".join(lineas_txt).strip() + "\n"
+    for destino in (ruta_txt_guiones, ruta_txt_local):
+        try:
+            with open(destino, "w", encoding="utf-8", newline="\n") as f:
+                f.write(texto_final)
+                f.flush()
+                os.fsync(f.fileno())
+        except Exception:
+            pass
+
+    resumen = (
+        f"OCR [{nombre_carp}]: {total_imgs} imgs • {len(lista_ordenada_tts)} globos ordenados • "
+        f"Guardado en {os.path.basename(ruta_txt_guiones)}"
+    )
+    if aviso_motor:
+        resumen = f"{resumen} | {aviso_motor}"
+
+    return ruta_txt_guiones, lista_ordenada_tts, texto_final, resumen
+
+
 async def _generar_lote_mp3_concurrente(tareas, voz, on_progreso, concurrencia=3):
     semaforo = asyncio.Semaphore(concurrencia)
     total = len(tareas)
@@ -765,6 +939,10 @@ def main(page: ft.Page):
 
     state = {
         "generando": False,
+        "ocr_corriendo": False,
+        "carpeta_ocr_actual": None,
+        "sentido_ocr": "manga",
+        "lista_ocr_ordenada": [],
         "ruta_explorador": CARPETA_GUIONES,
         "lista_etiquetas_guion": [],
         "ruta_base": RUTA_MANGAS if os.path.isdir(RUTA_MANGAS) else MEMORIA_INTERNA,
@@ -1028,6 +1206,119 @@ def main(page: ft.Page):
         color=ft.Colors.WHITE,
     )
 
+    # ---------- CONTROLES VISTA 3 (OCR INDEPENDIENTE) ----------
+    lbl_ocr_carpeta = ft.Text(
+        f"Carpeta mangas: {state['ruta_base']}",
+        color=ft.Colors.WHITE,
+        size=11,
+    )
+    dd_ocr_carpeta = ft.Dropdown(
+        value="",
+        options=[],
+        expand=True,
+        text_size=12,
+    )
+    dd_ocr_sentido = ft.Dropdown(
+        label="Sentido de globos",
+        value="manga",
+        options=[
+            ft.dropdown.Option("manga", "Manga (derecha → izquierda)"),
+            ft.dropdown.Option("comic", "Cómic (izquierda → derecha)"),
+        ],
+        expand=True,
+        text_size=12,
+    )
+    txt_ocr_resultado = ft.TextField(
+        value="",
+        hint_text="Aquí aparecerá el texto ordenado por imagen y globo (1., 2., 3...) y se guardará como .txt...",
+        multiline=True,
+        min_lines=7,
+        max_lines=12,
+        expand=True,
+        text_size=12,
+    )
+    lbl_ocr_estado = ft.Text(
+        "Elige una carpeta de imágenes dentro de Mangas y ejecuta OCR.",
+        color=ft.Colors.WHITE,
+        size=12,
+    )
+
+    def refrescar_carpetas_ocr(seleccionar=None):
+        subs = listar_subcarpetas_mangas(state["ruta_base"])
+        opciones = subs if subs else ["(Esta carpeta)"]
+        dd_ocr_carpeta.options = [ft.dropdown.Option(o) for o in opciones]
+        if seleccionar and seleccionar in opciones:
+            dd_ocr_carpeta.value = seleccionar
+        elif dd_ocr_carpeta.value not in opciones:
+            dd_ocr_carpeta.value = opciones[0]
+        lbl_ocr_carpeta.value = f"Base: {state['ruta_base']}"
+
+    def _obtener_ruta_ocr_seleccionada():
+        elegida = dd_ocr_carpeta.value
+        if not elegida or elegida == "(Esta carpeta)":
+            return state["ruta_base"]
+        return os.path.join(state["ruta_base"], elegida)
+
+    def iniciar_ocr_carpeta(_e=None):
+        if state["ocr_corriendo"]:
+            return
+        carpeta_sel = _obtener_ruta_ocr_seleccionada()
+        if not os.path.isdir(carpeta_sel):
+            lbl_ocr_estado.value = "No existe la carpeta seleccionada."
+            safe_update()
+            return
+
+        sentido = dd_ocr_sentido.value or "manga"
+        state["sentido_ocr"] = sentido
+        state["carpeta_ocr_actual"] = carpeta_sel
+        state["ocr_corriendo"] = True
+        lbl_ocr_estado.value = f"Analizando carpeta {os.path.basename(os.path.normpath(carpeta_sel))}..."
+        safe_update()
+
+        def _worker_ocr():
+            def _prog(act, tot, nom_img):
+                ui_call(lambda: setattr(lbl_ocr_estado, "value", f"OCR {act}/{tot}: {nom_img}"))
+
+            ruta_txt, lista_tts, texto_guion_ocr, msg = ejecutar_ocr_carpeta_manga(
+                carpeta_sel,
+                sentido=sentido,
+                tolerancia_y=45.0,
+                on_progreso=_prog,
+            )
+
+            def _listo():
+                state["ocr_corriendo"] = False
+                state["lista_ocr_ordenada"] = lista_tts
+                txt_ocr_resultado.value = texto_guion_ocr
+                lbl_ocr_estado.value = msg
+                if ruta_txt:
+                    refrescar_nombres(seleccionar=os.path.basename(os.path.normpath(carpeta_sel)))
+
+            ui_call(_listo)
+
+        threading.Thread(target=_worker_ocr, daemon=True).start()
+
+    def pasar_ocr_a_guion_y_audios(_e=None):
+        contenido = normalizar_texto_guion(txt_ocr_resultado.value or "")
+        if not contenido:
+            lbl_ocr_estado.value = "Primero ejecuta el OCR para obtener texto ordenado."
+            safe_update()
+            return
+        nombre_proy = sanear_nombre(
+            os.path.basename(os.path.normpath(state["carpeta_ocr_actual"] or txt_carpeta.value or "comic_cap_1"))
+        )
+        txt_carpeta.value = nombre_proy
+        txt_guion.value = contenido
+        vinetas, _b, _v, _p = separar_guion_en_dos_listas(contenido)
+        state["lista_etiquetas_guion"] = vinetas
+        try:
+            guardar_guion_txt(contenido, nombre_proy)
+        except Exception:
+            pass
+        refrescar_nombres(seleccionar=nombre_proy)
+        lbl_gen_estado.value = f"OCR pasado a Guion [{nombre_proy}] ({len(vinetas)} bloques listos para audios)"
+        _ir_a_tab(0)
+
     # ---------- CONTROLES VISTA 2 (OVERLAY SOBRE IMAGEN) ----------
     columna_vinetas = ft.Column(
         scroll=ft.ScrollMode.AUTO,
@@ -1137,6 +1428,7 @@ def main(page: ft.Page):
         def _reintentar(_ev):
             dlg.open = False
             refrescar_nombres()
+            refrescar_carpetas_ocr()
             if verificar_acceso_almacenamiento():
                 lbl_gen_estado.value = "Acceso a archivos detectado."
             else:
@@ -2074,6 +2366,28 @@ def main(page: ft.Page):
         ],
     )
 
+    vista_ocr = ft.Column(
+        scroll=ft.ScrollMode.AUTO,
+        expand=True,
+        spacing=6,
+        controls=[
+            lbl_ocr_carpeta,
+            ft.Row([
+                dd_ocr_carpeta,
+                ft.Button("Actualizar", on_click=lambda _ev: (refrescar_carpetas_ocr(), safe_update())),
+            ], spacing=6),
+            ft.Row([
+                dd_ocr_sentido,
+                ft.Button("Ejecutar OCR", bgcolor=ft.Colors.BLUE_700, color=ft.Colors.WHITE, on_click=iniciar_ocr_carpeta),
+            ], spacing=6),
+            ft.Row([
+                ft.Button("Pasar a Guion/Audios", bgcolor=ft.Colors.GREEN_700, color=ft.Colors.WHITE, on_click=pasar_ocr_a_guion_y_audios),
+            ], spacing=4, wrap=True),
+            txt_ocr_resultado,
+            lbl_ocr_estado,
+        ],
+    )
+
     def _ir_a_tab(idx_tab):
         if idx_tab == 0:
             detener_automatizacion(reset_btn=True)
@@ -2081,8 +2395,15 @@ def main(page: ft.Page):
             if state["pantalla_completa"]:
                 alternar_pantalla_completa()
             contenedor_tab.content = vista_generador
-        else:
+        elif idx_tab == 1:
             contenedor_tab.content = vista_lector
+        else:
+            detener_automatizacion(reset_btn=True)
+            detener_audio()
+            if state["pantalla_completa"]:
+                alternar_pantalla_completa()
+            refrescar_carpetas_ocr()
+            contenedor_tab.content = vista_ocr
         safe_update()
 
     btn_generar.on_click = iniciar_flujo_completo
@@ -2116,10 +2437,11 @@ def main(page: ft.Page):
 
     barra_tabs_externa = ft.Row(
         [
-            ft.FilledButton("1. Guion y Audios", on_click=lambda _ev: _ir_a_tab(0), expand=True),
-            ft.FilledButton("2. Lector Cómic", on_click=lambda _ev: _ir_a_tab(1), expand=True),
+            ft.FilledButton("1. Guion/Audios", on_click=lambda _ev: _ir_a_tab(0), expand=True),
+            ft.FilledButton("2. Lector", on_click=lambda _ev: _ir_a_tab(1), expand=True),
+            ft.FilledButton("3. OCR", on_click=lambda _ev: _ir_a_tab(2), expand=True),
         ],
-        spacing=6,
+        spacing=4,
     )
 
     page.add(
@@ -2134,6 +2456,7 @@ def main(page: ft.Page):
     )
 
     refrescar_nombres()
+    refrescar_carpetas_ocr()
     aplicar_visibilidad_overlay()
     safe_update()
     mostrar_dialogo_permisos_al_iniciar()
